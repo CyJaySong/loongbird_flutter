@@ -37,9 +37,9 @@
 
 ### 变更
 
-- 【3.44】change(Template): 更新oh flutter图标
-- 【3.44】change(Template): OHOS模板targetSdkVersion升级至26.0.0并统一compatibleSdkVersion至5.0.5(17)
-- 【3.44】规范多窗口napi代码; 多窗口C++层代码瘦身与napi失败路径整改
+- [3.44]change(Template): 更新oh flutter图标
+- [3.44]change(Template): OHOS模板targetSdkVersion升级至26.0.0并统一compatibleSdkVersion至5.0.5(17)
+- [3.44]规范多窗口napi代码; 多窗口C++层代码瘦身与napi失败路径整改
 - fix: 多窗口锚定宿主自治重构&窗口规范适配
 - fix: Refactor input method pre-input display
 
@@ -51,44 +51,44 @@
 - fix(Embedding): catch promise rejections, annotate @throws and fix null delegate crash
 - fix(Embedding): reply exactly once on system channel method calls
 - fix(Napi): check napi create failures before invoking JS
-- 【3.44】fix(Impeller): convert texture color space for wide-gamut rendering
+- [3.44]fix(Impeller): convert texture color space for wide-gamut rendering
 - fix(ohos): restore rendering after surface teardown and recreation; invalidate pending GPU reclaim restores when surface is destroyed
 - fix: send preferred locales to Flutter; attach system region to preferred locales that lack one; drop empty preferred-locale fallback
-- 【3.44】fix(Widgets): expose dismissible ModalBarrier semantics on OHOS
+- [3.44]fix(Widgets): expose dismissible ModalBarrier semantics on OHOS
 - fix(Embedding): apply system font weight scale on cold start
 - fix: restrict windowing embedder to Impeller Vulkan and adapt UTs
 - fix: honor embedded GIF loop count on OHOS
 - fix: SystemMouseCursors on OHOS
 - fix: add missing space after --unuse-bisheng and stop swallowing gn failures
 - fix(FlutterView): use window effective density for viewport dpr updates
-- 【3.44】(PlatformView): set width/height zeroing in hidePlatformViewHybrid
+- [3.44](PlatformView): set width/height zeroing in hidePlatformViewHybrid
 - fix cursor selection range issue
-- 【3.44】fix(PlatformView): keep pv geometry when hiding to fix inappwebview scroll at zero opacity
-- 【3.44】fix(PlatformView): move affine transform to a separate channel message
+- [3.44]fix(PlatformView): keep pv geometry when hiding to fix inappwebview scroll at zero opacity
+- [3.44]fix(PlatformView): move affine transform to a separate channel message
 - fix(ohos): map custom hvigor build modes to standard flutter modes
 - fix: decode negative BigInt in standard message codecs
 - fix(ohos): restore plugin state after ability recreation
 - fix: physicalTouchSlop missing dpr conversion, touchSlop dropped to 1.4
-- 【3.44】fix(Texture): implement SurfaceTextureEntry.release() via unregisterTexture
+- [3.44]fix(Texture): implement SurfaceTextureEntry.release() via unregisterTexture
 - fix(Channel): send fallback error envelope when result decode fails; deliver error envelope when dart handler throws
 - fix: unregister preview callbacks
 - fix(safearea): correct safe area padding for edgeToEdge and freeform window exit
 - fix: pass --route parameter to hdc aa start via --ps route Want parameter
 - fix: tooltip/popup窗口deactivate销毁规范&slide闪烁与resize修复
-- fix(hcpp): 【3.44】Fix the HCPP switch to enable correct texture z-order sequencing
+- fix(hcpp): [3.44]Fix the HCPP switch to enable correct texture z-order sequencing
 - fix(memory_leak): Fix some memory leakage issues related to HarmonyOS adaptation
 - fix(Accessibility): expose OHOS semantics to UiTest
 - Fix PlatformView touch/mouse/axis coordinate space errors and left-click offset on windowed HarmonyOS PC
 - fix: Adapt the DevEco signature configuration to the new version
 - Solve the problem of abnormal coordinate distribution for platformview click events under dynamic dpi
-- 【3.44】修复StandardMessageCodec.writeValueInternal 绕过子类覆写导致序列化失败
+- [3.44]修复StandardMessageCodec.writeValueInternal 绕过子类覆写导致序列化失败
 - fix: Fix the total frame count issue during sliding frame drops
-- 【3.44】修复channel传递递归数据导致jscrash
+- [3.44]修复channel传递递归数据导致jscrash
 - postInputEventWithStrategy支持失败回落postInputEvent
 - 更新 FlutterPage.ets 取消 flutterView 断言，避免 crash
 - fix(ohos): bundle NativeAssetsManifest.json into flutter_assets to align with android
 - fix(input): 修复多引擎场景FlutterView#onWindowCreated未调用,导致输入法弹起时keyboardHeightChangeCallback不执行的问题
-- fix(PlatformView): 【3.44】rename viewId to ohosHcppViewId to avoid subclass name conflicts
+- fix(PlatformView): [3.44]rename viewId to ohosHcppViewId to avoid subclass name conflicts
 
 ### 安全
 
@@ -100,4 +100,5 @@
 
 ## 资料文档
 
-- [文档](https://gitcode.com/CPF-Flutter/flutter_samples/tree/master/ohos/docs)
+- [文档](https://gitcode.com/CPF-Flutter/flutter_samples/blob/master/docs/ohos/README.md)
+
