@@ -31,6 +31,7 @@ def GetDiaDll():
       '2017': 'msdia140.dll',
       '2019': 'msdia140.dll',
       '2022': 'msdia140.dll',
+      '2026': 'msdia140.dll',
       '18': 'msdia140.dll',
   }
 
@@ -55,6 +56,13 @@ def GetDiaDll():
     else:
       vs_path = vs_toolchain.DetectVisualStudioPath()
     dia_path = os.path.join(vs_path, 'DIA SDK', 'bin', 'amd64')
+    if not os.path.isdir(dia_path):
+      # VS 2026 ARM64 镜像把 DIA SDK 放在 bin/arm64（没有 amd64 目录）。
+      for arch in ('arm64', 'x64', 'x86'):
+        candidate = os.path.join(vs_path, 'DIA SDK', 'bin', arch)
+        if os.path.isdir(candidate):
+          dia_path = candidate
+          break
 
   os.environ = environ_bak
   return os.path.join(dia_path, DIA_DLL[msvs_version])

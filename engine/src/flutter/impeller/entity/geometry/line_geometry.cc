@@ -83,7 +83,8 @@ namespace {
 /// If we round up, it drops down a half.  If we round down it bumps up a half.
 Scalar RoundToHalf(Scalar x) {
   Scalar whole;
-  std::modf(x, &whole);
+  // VS 2026 的 MSVC STL 把 modf 标记为 nodiscard，忽略返回值会以 -Werror 失败。
+  (void)std::modf(x, &whole);
   return whole + 0.5;
 }
 }  // namespace
