@@ -54,6 +54,7 @@
   ((void)OH_LOG_Print(LOG_APP, LOG_INFO, 0x0000, "XComFlutterEngine", \
                       __VA_ARGS__))
 #endif
+#include "flutter/shell/common/shorebird/updater.h"
 
 namespace flutter {
 
@@ -533,6 +534,18 @@ Shell::Shell(DartVMRef vm,
       is_gpu_disabled_sync_switch_(new fml::SyncSwitch(is_gpu_disabled)),
       weak_factory_gpu_(nullptr),
       weak_factory_(this) {
+  // Report launch outcome to the Shorebird updater for crash recovery.
+  // If the VM failed to start, we report failure so the updater can roll
+  // back the patch. These calls are guarded inside Updater to execute at
+  // most once per process — only the first Shell's outcome is reported.
+  // In add-to-app, subsequent engines are silently ignored since they
+  // boot from the same snapshot that was already reported on.
+  // On unsupported platforms, NoOpUpdater handles these calls gracefully.
+  if (!vm_) {
+    shorebird::Updater::Instance().ReportLaunchFailure();
+  } else {
+    shorebird::Updater::Instance().ReportLaunchSuccess();
+  }
   FML_CHECK(!settings.enable_software_rendering || !settings.enable_impeller)
       << "Software rendering is incompatible with Impeller.";
   if (!settings.enable_impeller && settings.warn_on_impeller_opt_out) {

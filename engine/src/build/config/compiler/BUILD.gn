@@ -476,7 +476,10 @@ config("compiler") {
     # Example PR: https://github.com/dart-lang/native/pull/1615
     ldflags += [
       "-Wl,--no-undefined",
-      "-Wl,--exclude-libs,ALL",
+
+      # TODO: Terrible hack, but otherwise libupdater.a symbols can't
+      # be exported from libflutter.so, even when added to android_exports.lst.
+      # "-Wl,--exclude-libs,ALL",
 
       # Enable identical code folding to reduce size.
       "-Wl,--icf=all",
@@ -682,6 +685,8 @@ config("runtime_library") {
     ldflags += [ "-Wl,--warn-shared-textrel" ]
 
     libs += [
+      # Rust requires libunwind.
+      "unwind",
       "c",
       "dl",
       "m",
@@ -696,6 +701,9 @@ config("runtime_library") {
     } else if (current_cpu == "x86") {
       current_android_cpu = "i686"
     }
+    # libunwind.a is located in the respective android cpu subdirectories.
+    # The clang version needs to match the version in the lib_dirs line above.
+    lib_dirs += [ "${android_toolchain_root}/lib/clang/19/lib/linux/${current_android_cpu}/" ]
     libs += [ "clang_rt.builtins-${current_android_cpu}-android" ]
   }
 
@@ -763,6 +771,10 @@ if (is_win) {
 
       # Needed by skia, imgui, swiftshader, and angle
       "-Wno-nontrivial-memcall",
+
+      # VS 2026（arm64 原生构建）的 MSVC STL 给更多数学函数加了 nodiscard，
+      # 与其逐个改源码，不如只关掉这一类诊断（仍是 warning 级语义，不影响生成代码）。
+      "-Wno-unused-result",
     ]
   }
 } else {

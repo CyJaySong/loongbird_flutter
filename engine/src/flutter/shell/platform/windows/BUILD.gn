@@ -174,6 +174,7 @@ source_set("flutter_windows_source") {
     ":flutter_windows_headers",
     "//flutter/fml",
     "//flutter/impeller/renderer/backend/gles",
+    "//flutter/shell/common/shorebird",
     "//flutter/shell/geometry",
     "//flutter/shell/platform/common:common_cpp",
     "//flutter/shell/platform/common:common_cpp_input",
@@ -189,6 +190,7 @@ source_set("flutter_windows_source") {
     "//flutter/third_party/angle:libEGL_static",
     "//flutter/third_party/angle:libGLESv2_static",
     "//flutter/third_party/rapidjson",
+    "//flutter/third_party/tonic",
   ]
 }
 
@@ -200,8 +202,22 @@ copy("publish_headers_windows") {
   deps = [ "//flutter/shell/platform/common:publish_headers" ]
 }
 
+copy("updater_exports_windows") {
+  sources = [ "flutter_windows.dll.def" ]
+  outputs = [ "$root_out_dir/{{source_file_part}}" ]
+}
+
 shared_library("flutter_windows") {
   deps = [ ":flutter_windows_source" ]
+
+  # The toolchain links with /DEF:<root_out_dir>/flutter_windows.dll.def and
+  # silently drops the flag if that file is missing, so the copy must run
+  # before the link or the DLL ships without the shorebird_* exports. Debug
+  # engines have no updater (build_rust_updater.gni), so they get no .def:
+  # it would name symbols that aren't there and the link would fail.
+  if (flutter_runtime_mode != "debug") {
+    deps += [ ":updater_exports_windows" ]
+  }
 
   public_configs = [ "//flutter:config" ]
 }
@@ -315,6 +331,7 @@ group("windows") {
   deps = [
     ":flutter_windows",
     ":publish_headers_windows",
+    ":updater_exports_windows",
     "//flutter/shell/platform/windows/client_wrapper:publish_wrapper_windows",
   ]
 
