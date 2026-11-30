@@ -1068,6 +1068,28 @@ class GitTagVersion {
       }
     }
 
+    // Check if running on a Shorebird release branch.
+    final String shorebirdFlutterReleases = git
+        .runSync([
+          'for-each-ref',
+          '--contains',
+          gitRef,
+          '--format',
+          '%(refname:short)',
+          'refs/remotes/origin/flutter_release/*',
+        ], workingDirectory: workingDirectory)
+        .stdout
+        .trim();
+    final stableVersionPattern = RegExp(r'^\d+\.\d+\.\d+$');
+    final String? shorebirdFlutterVersion = LineSplitter.split(shorebirdFlutterReleases)
+        .map((e) => e.replaceFirst('origin/flutter_release/', ''))
+        .where((e) => stableVersionPattern.hasMatch(e))
+        .toList()
+        .firstOrNull;
+    if (shorebirdFlutterVersion != null) {
+      return parse(shorebirdFlutterVersion);
+    }
+
     final RunResult describeResult = git.runSync(<String>[
       'describe',
       '--match',
@@ -1083,6 +1105,7 @@ class GitTagVersion {
       }
     }
 
+    // If we don't exist in a tag, use git to find the latest tag.
     return _useNewestTagAndCommitsPastFallback(
       git: git,
       workingDirectory: workingDirectory,

@@ -59,6 +59,13 @@ dependencies:
   pubspec_parse: 1.5.0
 
   graphs: 2.3.2
+
+  # Shared build-trace library from the public Loongbird CLI repository.
+  shorebird_build_trace:
+    git:
+      url: https://github.com/CyJaySong/loongbird.git
+      ref: 721ee3340512de656e17fccfeef9f6a1a548a2a1
+      path: packages/shorebird_build_trace
   hooks_runner: 1.1.1
   hooks: 1.0.2
   code_assets: 1.0.0

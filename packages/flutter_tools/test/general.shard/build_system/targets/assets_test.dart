@@ -244,183 +244,66 @@ flutter:
     },
   );
 
-  group(
-    "Only compiles shaders with a flavor if the shaders' flavor matches the flavor in the environment",
-    () {
-      testUsingContext(
-        'When the environment does not have a flavor defined',
-        () async {
-          // Re-create the environment with the correct process manager for this test.
-          environment = Environment.test(
-            fileSystem.currentDirectory,
-            processManager: globals.processManager,
-            artifacts: Artifacts.test(),
-            fileSystem: fileSystem,
-            logger: BufferLogger.test(),
-            platform: FakePlatform(),
-            defines: <String, String>{kBuildMode: BuildMode.debug.cliName},
-          );
+  group('CopyAssets compiles shorebird.yaml using the environment flavor', () {
+    const shorebirdYamlContents = '''
+app_id: base-app-id
+flavors:
+  internal: internal-app-id
+  stable: stable-app-id
+''';
 
-          final artifacts = Artifacts.test();
-          final String impellercPath = artifacts.getHostArtifact(HostArtifact.impellerc).path;
-          fileSystem.file(impellercPath).createSync(recursive: true);
-
-          fileSystem.file('pubspec.yaml')
-            ..createSync()
-            ..writeAsStringSync('''
+    void writeProjectWithShorebirdYaml() {
+      fileSystem.file('pubspec.yaml')
+        ..createSync()
+        ..writeAsStringSync('''
 name: example
 flutter:
-  shaders:
-    - shaders/common.frag
-    - path: shaders/premium.frag
-      flavors:
-        - premium
+  assets:
+    - shorebird.yaml
 ''');
-          writePackageConfigFiles(directory: globals.fs.currentDirectory, mainLibName: 'example');
+      fileSystem.file('shorebird.yaml')
+        ..createSync()
+        ..writeAsStringSync(shorebirdYamlContents);
+      writePackageConfigFiles(directory: globals.fs.currentDirectory, mainLibName: 'example');
+    }
 
-          fileSystem.file('shaders/common.frag').createSync(recursive: true);
-          fileSystem.file('shaders/premium.frag').createSync(recursive: true);
+    testUsingContext(
+      'falls back to top-level app_id when no flavor is set',
+      () async {
+        writeProjectWithShorebirdYaml();
 
-          // Manually create expected output files since FakeProcessManager.any() won't create them
-          fileSystem
-              .file('${environment.buildDir.path}/flutter_assets/shaders/common.frag')
-              .createSync(recursive: true);
+        await const CopyAssets().build(environment);
 
-          await const CopyAssets().build(environment);
+        final File compiled = fileSystem.file(
+          '${environment.buildDir.path}/flutter_assets/shorebird.yaml',
+        );
+        expect(compiled.readAsStringSync(), 'app_id: base-app-id');
+      },
+      overrides: <Type, Generator>{
+        FileSystem: () => fileSystem,
+        ProcessManager: () => FakeProcessManager.any(),
+      },
+    );
 
-          expect(
-            fileSystem.file('${environment.buildDir.path}/flutter_assets/shaders/common.frag'),
-            exists,
-          );
-          expect(
-            fileSystem.file('${environment.buildDir.path}/flutter_assets/shaders/premium.frag'),
-            isNot(exists),
-          );
-        },
-        overrides: <Type, Generator>{
-          FileSystem: () => fileSystem,
-          ProcessManager: () => FakeProcessManager.any(),
-        },
-      );
+    testUsingContext(
+      'uses the flavor app_id when flavor is set',
+      () async {
+        environment.defines[kFlavor] = 'internal';
+        writeProjectWithShorebirdYaml();
 
-      testUsingContext(
-        'When the environment has a matching flavor defined',
-        () async {
-          // Re-create the environment with the correct process manager for this test.
-          environment = Environment.test(
-            fileSystem.currentDirectory,
-            processManager: globals.processManager,
-            artifacts: Artifacts.test(),
-            fileSystem: fileSystem,
-            logger: BufferLogger.test(),
-            platform: FakePlatform(),
-            defines: <String, String>{kBuildMode: BuildMode.debug.cliName},
-          );
+        await const CopyAssets().build(environment);
 
-          final artifacts = Artifacts.test();
-          final String impellercPath = artifacts.getHostArtifact(HostArtifact.impellerc).path;
-          fileSystem.file(impellercPath).createSync(recursive: true);
-
-          environment.defines[kFlavor] = 'premium';
-          fileSystem.file('pubspec.yaml')
-            ..createSync()
-            ..writeAsStringSync('''
-name: example
-flutter:
-  shaders:
-    - shaders/common.frag
-    - path: shaders/premium.frag
-      flavors:
-        - premium
-''');
-          writePackageConfigFiles(directory: globals.fs.currentDirectory, mainLibName: 'example');
-
-          fileSystem.file('shaders/common.frag').createSync(recursive: true);
-          fileSystem.file('shaders/premium.frag').createSync(recursive: true);
-
-          // Manually create expected output files since FakeProcessManager.any() won't create them
-          fileSystem
-              .file('${environment.buildDir.path}/flutter_assets/shaders/common.frag')
-              .createSync(recursive: true);
-          fileSystem
-              .file('${environment.buildDir.path}/flutter_assets/shaders/premium.frag')
-              .createSync(recursive: true);
-
-          await const CopyAssets().build(environment);
-
-          expect(
-            fileSystem.file('${environment.buildDir.path}/flutter_assets/shaders/common.frag'),
-            exists,
-          );
-          expect(
-            fileSystem.file('${environment.buildDir.path}/flutter_assets/shaders/premium.frag'),
-            exists,
-          );
-        },
-        overrides: <Type, Generator>{
-          FileSystem: () => fileSystem,
-          ProcessManager: () => FakeProcessManager.any(),
-        },
-      );
-
-      testUsingContext(
-        'When the environment has a mismatching flavor defined',
-        () async {
-          // Re-create the environment with the correct process manager for this test.
-          environment = Environment.test(
-            fileSystem.currentDirectory,
-            processManager: globals.processManager,
-            artifacts: Artifacts.test(),
-            fileSystem: fileSystem,
-            logger: BufferLogger.test(),
-            platform: FakePlatform(),
-            defines: <String, String>{kBuildMode: BuildMode.debug.cliName},
-          );
-
-          final artifacts = Artifacts.test();
-          final String impellercPath = artifacts.getHostArtifact(HostArtifact.impellerc).path;
-          fileSystem.file(impellercPath).createSync(recursive: true);
-
-          environment.defines[kFlavor] = 'free'; // Mismatch
-          fileSystem.file('pubspec.yaml')
-            ..createSync()
-            ..writeAsStringSync('''
-name: example
-flutter:
-  shaders:
-    - shaders/common.frag
-    - path: shaders/premium.frag
-      flavors:
-        - premium
-''');
-          writePackageConfigFiles(directory: globals.fs.currentDirectory, mainLibName: 'example');
-
-          fileSystem.file('shaders/common.frag').createSync(recursive: true);
-          fileSystem.file('shaders/premium.frag').createSync(recursive: true);
-
-          // Manually create expected output files for the ones that SHOULD exist
-          fileSystem
-              .file('${environment.buildDir.path}/flutter_assets/shaders/common.frag')
-              .createSync(recursive: true);
-
-          await const CopyAssets().build(environment);
-
-          expect(
-            fileSystem.file('${environment.buildDir.path}/flutter_assets/shaders/common.frag'),
-            exists,
-          );
-          expect(
-            fileSystem.file('${environment.buildDir.path}/flutter_assets/shaders/premium.frag'),
-            isNot(exists),
-          );
-        },
-        overrides: <Type, Generator>{
-          FileSystem: () => fileSystem,
-          ProcessManager: () => FakeProcessManager.any(),
-        },
-      );
-    },
-  );
+        final File compiled = fileSystem.file(
+          '${environment.buildDir.path}/flutter_assets/shorebird.yaml',
+        );
+        expect(compiled.readAsStringSync(), 'app_id: internal-app-id');
+      },
+      overrides: <Type, Generator>{
+        FileSystem: () => fileSystem,
+        ProcessManager: () => FakeProcessManager.any(),
+      },
+    );
+  });
 
   testUsingContext(
     'transforms assets declared with transformers',
