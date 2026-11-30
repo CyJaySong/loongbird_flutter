@@ -1,0 +1,76 @@
+name: Loongbird 引擎全量发布流水线
+
+# Manual release pipeline (select OHOS branch or tag in GitHub Actions UI):
+#   Stage 1: Build & pure-engine verify OHOS ARM64 across all hosts (Linux x64,
+#            macOS arm64+x64+Universal, Windows x64).
+#   Stage 2: Gate on all builds & verifications passing -> publish flattened assets
+#            to GitHub Release `engine-<ENGINE_REV>`.
+#   Stage 3: Directly verify published GitHub Release & proxy URLs (zero gateway dependency).
+#   Stage 4: Sync `bin/internal/engine_artifacts.json` to `CyJaySong/loongbird` via
+#            `LOONGBIRD_GITHUB_TOKEN` (PR by default, or direct push).
+
+permissions:
+  contents: write
+  actions: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      skip_build:
+        description: '跳过 Stage 1 编译，直接把已有的最新 GHA 产物发布到 Release'
+        type: boolean
+        default: false
+      upstream_engine_rev:
+        description: '上游官方 Flutter 引擎修订号（未自建的 host_debug 走网关 302 回源时使用）'
+        type: string
+        default: '5a2a6a42cce67f965cf540fcecf616faca624aa1'
+      sync_to_loongbird:
+        description: '通过 LOONGBIRD_GITHUB_TOKEN 自动同步更新 CyJaySong/loongbird 的 engine_artifacts.json'
+        type: boolean
+        default: true
+      loongbird_branch:
+        description: 'CyJaySong/loongbird 目标分支名'
+        type: string
+        default: 'loongbird_3.44.9'
+      sync_mode:
+        description: '更新 CyJaySong/loongbird 的方式（pr：自动提 PR；push：直接推送分支）'
+        type: choice
+        default: pr
+        options:
+          - pr
+          - push
+      update_flutter_version:
+        description: '同步更新 loongbird 的 bin/internal/flutter.ohos.version 为当前提交 SHA'
+        type: boolean
+        default: false
+      verify_proxy_url:
+        description: '发布后直接校验的下载加速前缀（留空或填 direct 仅校验 GitHub 直链，不访问网关）'
+        type: string
+        default: 'https://v6.gh-proxy.org'
+
+jobs:
+  build-ohos:
+    if: ${{ !inputs.skip_build }}
+    uses: ./.github/workflows/loongbird_ohos_ci.yml
+    with:
+      hosts: all
+      run_verify: true
+      upload_to_github_release: false
+    secrets: inherit
+
+  publish-and-verify:
+    needs: [build-ohos]
+    if: >-
+      always() &&
+      (needs.build-ohos.result == 'success' || needs.build-ohos.result == 'skipped')
+    uses: ./.github/workflows/loongbird_publish_release.yml
+    with:
+      flavor: ohos
+      upstream_engine_rev: ${{ inputs.upstream_engine_rev }}
+      strict: ${{ !inputs.skip_build }}
+      sync_to_loongbird: ${{ inputs.sync_to_loongbird }}
+      loongbird_branch: ${{ inputs.loongbird_branch }}
+      sync_mode: ${{ inputs.sync_mode }}
+      update_flutter_version: ${{ inputs.update_flutter_version }}
+      verify_proxy_url: ${{ inputs.verify_proxy_url }}
+    secrets: inherit

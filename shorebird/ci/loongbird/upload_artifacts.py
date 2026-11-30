@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import shutil
 import stat
@@ -337,6 +338,157 @@ def upload_staged_dir(
   return 0
 
 
+def flatten_rel_path(rel_path: str) -> str:
+  """Map a gateway-relative path into a flat GitHub Release asset filename."""
+  return rel_path.lstrip('/').replace('/', '__')
+
+
+def ensure_github_release(
+    repo: str,
+    tag: str,
+    engine_rev: str,
+    upstream_engine_rev: str = '',
+) -> None:
+  """Idempotently ensure GitHub Release <tag> exists in <repo>."""
+  view_cmd = ['gh', 'release', 'view', tag, '--repo', repo]
+  res = subprocess.run(view_cmd, capture_output=True, text=True, check=False)
+  if res.returncode == 0:
+    return
+
+  title = f'Loongbird Engine {engine_rev[:10]}'
+  notes_lines = [
+      f'Automated Loongbird Engine artifacts for revision `{engine_rev}`.',
+      '',
+  ]
+  if upstream_engine_rev:
+    notes_lines.append(f'flutter_engine_revision: {upstream_engine_rev}')
+  notes = '\n'.join(notes_lines)
+
+  create_cmd = [
+      'gh', 'release', 'create', tag,
+      '--repo', repo,
+      '--title', title,
+      '--notes', notes,
+  ]
+  gh_sha = os.environ.get('GITHUB_SHA', '').strip()
+  gh_repo = os.environ.get('GITHUB_REPOSITORY', '').strip()
+  if gh_sha and gh_repo.lower() == repo.lower():
+    create_cmd += ['--target', gh_sha]
+
+  create_res = subprocess.run(create_cmd, capture_output=True, text=True, check=False)
+  if create_res.returncode == 0:
+    print(f'[gh-release] Created release {tag} in {repo}', flush=True)
+    return
+
+  # Another parallel CI shard may have created the same release concurrently.
+  for delay in (2, 4, 8):
+    check_res = subprocess.run(view_cmd, capture_output=True, text=True, check=False)
+    if check_res.returncode == 0:
+      print(f'[gh-release] Release {tag} already created concurrently in {repo}', flush=True)
+      return
+    time.sleep(delay)
+
+  raise RuntimeError(
+      f'Failed to create GitHub release {tag} in {repo}: '
+      f'{create_res.stderr.strip() or create_res.stdout.strip()}'
+  )
+
+
+def build_engine_manifest_snippet(
+    stage_dir: Path,
+    repo: str,
+    engine_rev: str,
+    tag_prefix: str = 'engine-',
+    upstream_engine_rev: str = '',
+) -> dict:
+  """Build a loongbird/bin/internal/engine_artifacts.json engine entry."""
+  rel_paths = sorted(
+      p.relative_to(stage_dir).as_posix()
+      for p in stage_dir.rglob('*')
+      if p.is_file()
+  )
+  entry = {
+      'upstream_engine_revision': upstream_engine_rev or engine_rev,
+      'github_repo': repo,
+      'release_tag': f'{tag_prefix}{engine_rev}',
+      'artifacts': rel_paths,
+  }
+  return {
+      'schema_version': 1,
+      'engines': {
+          engine_rev: entry,
+      },
+  }
+
+
+def upload_staged_dir_to_github_release(
+    stage_dir: Path,
+    repo: str,
+    engine_rev: str,
+    tag_prefix: str = 'engine-',
+    upstream_engine_rev: str = '',
+    manifest_snippet_out: Path | None = None,
+) -> int:
+  files = sorted(p for p in stage_dir.rglob('*') if p.is_file())
+  if not files:
+    print(f'[gh-release] No files found under {stage_dir}')
+    return 1
+
+  tag = f'{tag_prefix}{engine_rev}'
+  ensure_github_release(repo, tag, engine_rev, upstream_engine_rev)
+
+  with tempfile.TemporaryDirectory(prefix='loongbird_gh_assets_') as tmp:
+    tmp_dir = Path(tmp)
+    for fpath in files:
+      rel_path = fpath.relative_to(stage_dir).as_posix()
+      flat_name = flatten_rel_path(rel_path)
+      flat_path = tmp_dir / flat_name
+      try:
+        os.link(fpath, flat_path)
+      except OSError:
+        shutil.copy2(fpath, flat_path)
+
+      size_mb = fpath.stat().st_size / (1024 * 1024)
+      print(f'[gh-release] UPLOAD {flat_name} ({size_mb:.2f} MiB) -> {repo}@{tag}', flush=True)
+      cmd = ['gh', 'release', 'upload', tag, str(flat_path), '--repo', repo, '--clobber']
+      uploaded = False
+      last_err = ''
+      for attempt, delay in enumerate((3, 6, 12, 24, 0)):
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if res.returncode == 0:
+          uploaded = True
+          break
+        last_err = (res.stderr or res.stdout).strip()
+        if delay > 0:
+          print(
+              f'[gh-release] transient error uploading {flat_name} (attempt {attempt + 1}): '
+              f'{last_err[:200]}; retrying in {delay}s...',
+              flush=True,
+          )
+          time.sleep(delay)
+      flat_path.unlink(missing_ok=True)
+      if not uploaded:
+        print(f'[gh-release] FAILED {flat_name}: {last_err}', file=sys.stderr)
+        return 1
+
+  print(f'[gh-release] Uploaded {len(files)} asset(s) to {repo}@{tag}', flush=True)
+  if manifest_snippet_out is not None:
+    snippet = build_engine_manifest_snippet(
+        stage_dir,
+        repo,
+        engine_rev,
+        tag_prefix=tag_prefix,
+        upstream_engine_rev=upstream_engine_rev,
+    )
+    manifest_snippet_out.parent.mkdir(parents=True, exist_ok=True)
+    manifest_snippet_out.write_text(
+        json.dumps(snippet, indent=2, ensure_ascii=False) + '\n',
+        encoding='utf-8',
+    )
+    print(f'[gh-release] Wrote engine_artifacts.json snippet -> {manifest_snippet_out}', flush=True)
+  return 0
+
+
 def main() -> int:
   parser = argparse.ArgumentParser(description='Package and upload Loongbird Engine artifacts.')
   parser.add_argument('--zip-dir', action='append', default=[],
@@ -347,6 +499,18 @@ def main() -> int:
   parser.add_argument('--map', action='append', default=[],
                       help='Stage artifact mapping: LOCAL_PATH=GATEWAY_REL_PATH')
   parser.add_argument('--upload-dir', type=Path, help='Upload all files from this staged directory')
+  parser.add_argument('--upload-github-release', action='store_true',
+                      help='Upload --upload-dir (or --stage-dir) to GitHub Releases with flattened asset names')
+  parser.add_argument('--github-repo', default=os.environ.get('GITHUB_REPOSITORY', ''),
+                      help='Target GitHub repository owner/name (default: GITHUB_REPOSITORY)')
+  parser.add_argument('--engine-rev', default=os.environ.get('ENGINE_REV', ''),
+                      help='40-char engine revision used for GitHub Release tag (default: ENGINE_REV)')
+  parser.add_argument('--tag-prefix', default='engine-',
+                      help='GitHub Release tag prefix (default: engine-)')
+  parser.add_argument('--upstream-engine-rev', default='',
+                      help='Upstream Flutter engine revision recorded in Release notes for gateway 302 fallback')
+  parser.add_argument('--write-manifest-snippet', type=Path, default=None,
+                      help='Optional path to write a loongbird/bin/internal/engine_artifacts.json snippet')
   parser.add_argument('--check-exists', action='append', default=[],
                       help='Exit 0 if ALL listed gateway-relative paths exist (HTTP 200), else exit 1')
   parser.add_argument('--gateway-url', default=os.environ.get('LOONGBIRD_GATEWAY_URL', ''),
@@ -399,6 +563,21 @@ def main() -> int:
     args.stage_dir.mkdir(parents=True, exist_ok=True)
     for m in args.map:
       stage_mapping(args.stage_dir, m)
+
+  if args.upload_github_release:
+    target_dir = args.upload_dir or args.stage_dir
+    if not target_dir:
+      parser.error('--upload-dir or --stage-dir is required with --upload-github-release')
+    if not args.github_repo or not args.engine_rev:
+      parser.error('--github-repo and --engine-rev are required with --upload-github-release')
+    return upload_staged_dir_to_github_release(
+        target_dir,
+        args.github_repo,
+        args.engine_rev.strip(),
+        tag_prefix=args.tag_prefix,
+        upstream_engine_rev=args.upstream_engine_rev.strip(),
+        manifest_snippet_out=args.write_manifest_snippet,
+    )
 
   if args.upload_dir:
     if not args.gateway_url or not args.token:

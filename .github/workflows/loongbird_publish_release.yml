@@ -1,0 +1,309 @@
+name: Loongbird 发布引擎产物到 GitHub Release
+
+# Self-contained release publisher (zero gateway dependency):
+#   1. Aggregates the latest non-expired GitHub Actions Artifacts for `ENGINE_REV`
+#      and publishes flattened assets to GitHub Release `engine-<ENGINE_REV>`.
+#   2. Optionally merges the new engine entry into `CyJaySong/loongbird`'s
+#      `bin/internal/engine_artifacts.json` (and optionally updates
+#      `flutter.version` / `flutter.ohos.version`) via `LOONGBIRD_GITHUB_TOKEN`
+#      as a Pull Request or direct push.
+#   3. Verifies every published artifact via HTTP HEAD against GitHub Releases
+#      and the configured proxy prefix (default: https://v6.gh-proxy.org) without
+#      contacting any external Loongbird gateway.
+
+permissions:
+  contents: write
+  actions: read
+
+on:
+  workflow_call:
+    inputs:
+      flavor:
+        type: string
+        default: auto
+      engine_rev:
+        type: string
+        default: ''
+      upstream_engine_rev:
+        type: string
+        default: '5a2a6a42cce67f965cf540fcecf616faca624aa1'
+      github_release_repo:
+        type: string
+        default: ''
+      strict:
+        type: boolean
+        default: false
+      sync_to_loongbird:
+        type: boolean
+        default: true
+      loongbird_repo:
+        type: string
+        default: 'CyJaySong/loongbird'
+      loongbird_branch:
+        type: string
+        default: 'loongbird_3.44.9'
+      sync_mode:
+        type: string
+        default: 'pr'
+      update_flutter_version:
+        type: boolean
+        default: false
+      verify_proxy_url:
+        type: string
+        default: 'https://v6.gh-proxy.org'
+  workflow_dispatch:
+    inputs:
+      flavor:
+        description: '要发布的引擎分支产物集（auto 按当前分支/标签名自动识别 google 或 ohos）'
+        type: choice
+        default: auto
+        options:
+          - auto
+          - google
+          - ohos
+      engine_rev:
+        description: '40 位引擎修订号（留空则自动读取 bin/internal/engine.version）'
+        type: string
+        default: ''
+      upstream_engine_rev:
+        description: '上游官方 Flutter 引擎修订号（未自建的 host_debug 走网关 302 回源时使用）'
+        type: string
+        default: '5a2a6a42cce67f965cf540fcecf616faca624aa1'
+      github_release_repo:
+        description: 'Release 目标仓库（留空则使用当前仓库）'
+        type: string
+        default: ''
+      strict:
+        description: '严格模式：任一预期 GHA 产物缺失或过期时直接报错终止'
+        type: boolean
+        default: false
+      sync_to_loongbird:
+        description: '通过 LOONGBIRD_GITHUB_TOKEN 自动同步更新 loongbird 仓库的 engine_artifacts.json'
+        type: boolean
+        default: true
+      loongbird_repo:
+        description: '目标 loongbird CLI 仓库（owner/name）'
+        type: string
+        default: 'CyJaySong/loongbird'
+      loongbird_branch:
+        description: '目标 loongbird 分支名'
+        type: string
+        default: 'loongbird_3.44.9'
+      sync_mode:
+        description: '更新 loongbird 仓库的方式（pr：自动提 PR；push：直接推送分支）'
+        type: choice
+        default: pr
+        options:
+          - pr
+          - push
+      update_flutter_version:
+        description: '同步更新 loongbird 的 bin/internal/flutter(.ohos).version 为当前提交 SHA'
+        type: boolean
+        default: false
+      verify_proxy_url:
+        description: '发布后直接校验的下载加速前缀（留空或填 direct 仅校验 GitHub 直链，不访问网关）'
+        type: string
+        default: 'https://v6.gh-proxy.org'
+
+jobs:
+  publish-release:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    name: '🚀 Publish Release, Sync Manifest & Verify URLs'
+    steps:
+      - name: Checkout loongbird_flutter
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Resolve ENGINE_REV & flavor
+        run: |
+          REV="${{ inputs.engine_rev }}"
+          if [ -z "$REV" ]; then
+            REV="$(tr -d '[:space:]' < bin/internal/engine.version)"
+          fi
+          FLAVOR="${{ inputs.flavor }}"
+          if [ "$FLAVOR" = "auto" ]; then
+            if [[ "${{ github.ref_name }}" == *ohos* ]]; then
+              FLAVOR="ohos"
+            else
+              FLAVOR="google"
+            fi
+          fi
+          echo "ENGINE_REV=$REV" >> "$GITHUB_ENV"
+          echo "ENGINE_FLAVOR=$FLAVOR" >> "$GITHUB_ENV"
+          echo "Publishing flavor=$FLAVOR engine_rev=$REV ref=${{ github.ref_name }} sha=${{ github.sha }}"
+
+      - name: Download latest GHA artifacts & publish to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET_REPO: ${{ inputs.github_release_repo || github.repository }}
+          UPSTREAM_REV: ${{ inputs.upstream_engine_rev }}
+          STRICT_MODE: ${{ inputs.strict }}
+        run: |
+          python3 - <<'PY'
+          import os, sys, tempfile
+          from pathlib import Path
+
+          sys.path.insert(0, str(Path('shorebird/ci/loongbird').resolve()))
+          import fetch_gha_artifacts as fetcher
+          import upload_artifacts as uploader
+
+          rev = os.environ['ENGINE_REV'].strip()
+          flavor = os.environ['ENGINE_FLAVOR'].strip()
+          src_repo = os.environ['GITHUB_REPOSITORY']
+          dst_repo = os.environ['TARGET_REPO'].strip()
+          token = os.environ['GITHUB_TOKEN']
+          strict = os.environ.get('STRICT_MODE', 'false').lower() == 'true'
+
+          if flavor == 'ohos':
+            # Keep darwin-universal AFTER single-arch macOS shards so it overwrites
+            # ohos-arm64-release/darwin-x64.zip with the lipo universal binary.
+            artifact_names = [
+                f'loongbird-ohos-arm64-release-linux-x64-{rev}',
+                f'loongbird-ohos-arm64-tools-darwin-arm64-{rev}',
+                f'loongbird-ohos-arm64-tools-darwin-x64-{rev}',
+                f'loongbird-ohos-arm64-tools-darwin-universal-{rev}',
+                f'loongbird-ohos-arm64-tools-windows-x64-{rev}',
+            ]
+          else:
+            artifact_names = [
+                f'loongbird-linux-host-release-{rev}',
+                f'loongbird-linux-android-arm64-{rev}',
+                f'loongbird-linux-android-arm-{rev}',
+                f'loongbird-linux-android-x64-{rev}',
+                f'loongbird-linux-arm64-host-release-{rev}',
+                f'loongbird-windows-host-release-{rev}',
+                f'loongbird-windows-android-arm64-{rev}',
+                f'loongbird-windows-android-arm-{rev}',
+                f'loongbird-windows-android-x64-{rev}',
+                f'loongbird-windows-arm64-host-release-{rev}',
+                f'loongbird-macos-arm64-release-{rev}',
+                f'loongbird-macos-x64-release-{rev}',
+                f'loongbird-ios-arm64-release-{rev}',
+                f'loongbird-android-engine-arm64-{rev}',
+                f'loongbird-android-engine-arm-{rev}',
+                f'loongbird-android-engine-x64-{rev}',
+            ]
+
+          staged_dir = Path('staged_release_all').resolve()
+          staged_dir.mkdir(parents=True, exist_ok=True)
+          fetched = 0
+          missing = []
+
+          with tempfile.TemporaryDirectory(prefix='lb_pub_gha_') as tmp:
+            tmp_dir = Path(tmp)
+            for name in artifact_names:
+              try:
+                art = fetcher._find_artifact(src_repo, token, name, None)
+              except RuntimeError as e:
+                print(f'[publish] MISSING: {name} ({e})', flush=True)
+                missing.append(name)
+                continue
+              size_mib = art['size_in_bytes'] / (1024 * 1024)
+              print(f'[publish] FETCH {name} ({size_mib:.2f} MiB)...', flush=True)
+              outer_zip = tmp_dir / f'{name}.zip'
+              fetcher._download_zip(art['archive_download_url'], token, outer_zip)
+              count = fetcher._extract_merge(outer_zip, staged_dir)
+              outer_zip.unlink(missing_ok=True)
+              print(f'[publish]   merged {count} file(s)', flush=True)
+              fetched += 1
+
+          if strict and missing:
+            raise SystemExit(f'Missing expected artifacts in strict mode: {missing}')
+          if fetched == 0:
+            raise SystemExit(f'No GHA artifacts found for engine revision {rev}')
+
+          snippet_path = Path('engine_artifacts_snippet.json').resolve()
+          rc = uploader.upload_staged_dir_to_github_release(
+              staged_dir,
+              dst_repo,
+              rev,
+              tag_prefix='engine-',
+              upstream_engine_rev=os.environ.get('UPSTREAM_REV', '').strip(),
+              manifest_snippet_out=snippet_path,
+          )
+          if rc == 0 and snippet_path.is_file():
+            summary_file = os.environ.get('GITHUB_STEP_SUMMARY')
+            if summary_file:
+              with open(summary_file, 'a', encoding='utf-8') as sf:
+                sf.write(f'### `loongbird/bin/internal/engine_artifacts.json` snippet (`{rev}`)\n\n')
+                sf.write('```json\n')
+                sf.write(snippet_path.read_text(encoding='utf-8'))
+                sf.write('```\n')
+          raise SystemExit(rc)
+          PY
+
+      - name: Verify published GitHub Release & proxy URLs (zero gateway dependency)
+        run: |
+          python3 shorebird/ci/loongbird/sync_loongbird_manifest.py verify \
+            --snippet engine_artifacts_snippet.json \
+            --proxy-url "${{ inputs.verify_proxy_url }}"
+
+      - name: Sync engine_artifacts.json to loongbird repository
+        if: ${{ inputs.sync_to_loongbird }}
+        env:
+          GH_TOKEN: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
+          LOONGBIRD_REPO: ${{ inputs.loongbird_repo }}
+          LOONGBIRD_BRANCH: ${{ inputs.loongbird_branch }}
+          SYNC_MODE: ${{ inputs.sync_mode }}
+          UPDATE_FLUTTER_VERSION: ${{ inputs.update_flutter_version }}
+          FLUTTER_SHA: ${{ github.sha }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "[sync] LOONGBIRD_GITHUB_TOKEN secret is not set; skipping automatic sync to $LOONGBIRD_REPO."
+            exit 0
+          fi
+
+          rm -rf loongbird_sync_repo
+          git clone --depth 1 --branch "$LOONGBIRD_BRANCH" \
+            "https://x-access-token:${GH_TOKEN}@github.com/${LOONGBIRD_REPO}.git" \
+            loongbird_sync_repo
+
+          python3 shorebird/ci/loongbird/sync_loongbird_manifest.py merge \
+            --target loongbird_sync_repo/bin/internal/engine_artifacts.json \
+            --snippet engine_artifacts_snippet.json
+
+          if [ "$UPDATE_FLUTTER_VERSION" = "true" ]; then
+            if [ "$ENGINE_FLAVOR" = "ohos" ]; then
+              printf '%s\n' "$FLUTTER_SHA" > loongbird_sync_repo/bin/internal/flutter.ohos.version
+            else
+              printf '%s\n' "$FLUTTER_SHA" > loongbird_sync_repo/bin/internal/flutter.version
+            fi
+          fi
+
+          cd loongbird_sync_repo
+          if git diff --quiet && [ -z "$(git status --porcelain)" ]; then
+            echo "[sync] No changes to commit in ${LOONGBIRD_REPO}@${LOONGBIRD_BRANCH}."
+            exit 0
+          fi
+
+          git config user.name "loongbird-bot"
+          git config user.email "loongbird-bot@users.noreply.github.com"
+          COMMIT_MSG="chore(engine): sync ${ENGINE_FLAVOR} engine artifacts manifest (${ENGINE_REV:0:10})"
+          git add bin/internal/engine_artifacts.json
+          if [ "$UPDATE_FLUTTER_VERSION" = "true" ]; then
+            git add bin/internal/flutter.version bin/internal/flutter.ohos.version 2>/dev/null || true
+          fi
+
+          if [ "$SYNC_MODE" = "push" ]; then
+            git commit -m "$COMMIT_MSG"
+            git push origin "HEAD:${LOONGBIRD_BRANCH}"
+            echo "[sync] Pushed manifest update directly to ${LOONGBIRD_REPO}@${LOONGBIRD_BRANCH}."
+          else
+            PR_BRANCH="ci/sync-engine-${ENGINE_FLAVOR}-${ENGINE_REV:0:10}"
+            git checkout -B "$PR_BRANCH"
+            git commit -m "$COMMIT_MSG"
+            git push --force origin "HEAD:${PR_BRANCH}"
+            if gh pr view "$PR_BRANCH" --repo "$LOONGBIRD_REPO" >/dev/null 2>&1; then
+              echo "[sync] Updated existing PR for branch ${PR_BRANCH}."
+            else
+              gh pr create \
+                --repo "$LOONGBIRD_REPO" \
+                --base "$LOONGBIRD_BRANCH" \
+                --head "$PR_BRANCH" \
+                --title "$COMMIT_MSG" \
+                --body "Automated engine artifact manifest update for \`${ENGINE_FLAVOR}\` engine revision \`${ENGINE_REV}\` (Release \`engine-${ENGINE_REV}\`)."
+            fi
+          fi
