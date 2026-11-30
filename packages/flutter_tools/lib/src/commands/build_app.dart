@@ -31,6 +31,7 @@ class BuildAppCommand extends BuildSubCommand {
     // addBundleSkSLPathOption(hide: !verboseHelp);
     addEnableExperimentation(hide: !verboseHelp);
     addBuildPerformanceFile(hide: !verboseHelp);
+    usesShorebirdTraceOption(hide: !verboseHelp);
     // addNullSafetyModeOptions(hide: !verboseHelp);
     usesAnalyzeSizeFlag();
     addIgnoreDeprecationOption();

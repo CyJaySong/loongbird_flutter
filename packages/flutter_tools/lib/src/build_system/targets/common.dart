@@ -532,6 +532,7 @@ abstract final class LinkSupplement {
     if (shorebirdDir.existsSync()) {
       shorebirdDir.deleteSync(recursive: true);
     }
+    shorebirdDir.createSync(recursive: true);
 
     void maybeCopy(String name) {
       final path = environment.fileSystem.path.join(inputBuildDir, name);

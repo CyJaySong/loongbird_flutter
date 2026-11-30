@@ -19,6 +19,7 @@
 #include "flutter/runtime/dart_vm.h"
 #include "flutter/runtime/ptrace_check.h"
 #include "flutter/shell/common/shell.h"
+#include "flutter/shell/common/shorebird/shorebird.h"
 #include "flutter/shell/common/switches.h"
 #include "ohos_logging.h"
 #include "third_party/dart/runtime/include/dart_tools_api.h"
@@ -86,17 +87,23 @@ const flutter::Settings& OhosMain::GetSettings() const {
  * @return napi_value
  */
 napi_value OhosMain::Init(napi_env env, napi_callback_info info) {
-  size_t argc = 7;
-  napi_value param[7];
+  size_t argc = 10;
+  napi_value param[10];
   std::string kernelPath, appStoragePath, engineCachesPath;
   int64_t initTimeMillis;
   std::string productModel;
+  std::string shorebirdYaml, appVersion, appVersionCode;
   napi_get_cb_info(env, info, &argc, param, nullptr, nullptr);
   napi_get_value_int64(env, param[5], &initTimeMillis);
   fml::napi::GetString(env, param[2], kernelPath);
   fml::napi::GetString(env, param[3], appStoragePath);
   fml::napi::GetString(env, param[4], engineCachesPath);
   fml::napi::GetString(env, param[6], productModel);
+  if (argc >= 10) {
+    fml::napi::GetString(env, param[7], shorebirdYaml);
+    fml::napi::GetString(env, param[8], appVersion);
+    fml::napi::GetString(env, param[9], appVersionCode);
+  }
   productModel_ = productModel;
 
   FML_DLOG(INFO) << "INIT kernelPath:" << kernelPath;
@@ -116,6 +123,16 @@ napi_value OhosMain::Init(napi_env env, napi_callback_info info) {
   auto settings = SettingsFromCommandLine(command_line);
   flutter::DartCallbackCache::SetCachePath(appStoragePath);
   fml::paths::InitializeOhosCachesPath(std::string(engineCachesPath));
+#if FLUTTER_RELEASE
+  if (!shorebirdYaml.empty()) {
+    LOGI("Configuring Shorebird for OHOS version=%{public}s+%{public}s",
+         appVersion.c_str(), appVersionCode.c_str());
+    flutter::ConfigureShorebird(engineCachesPath, appStoragePath, settings,
+                                shorebirdYaml, appVersion, appVersionCode);
+  } else {
+    LOGI("shorebird.yaml not provided; skipping Shorebird updater init.");
+  }
+#endif
   flutter::DartCallbackCache::LoadCacheFromDisk();
 
   if (!flutter::DartVM::IsRunningPrecompiledCode() && kernelPath[0]) {

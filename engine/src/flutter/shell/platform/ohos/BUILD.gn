@@ -25,6 +25,9 @@ group("ohos") {
   if (target_cpu != "x86") {
     deps += [ ":gen_snapshot" ]
   }
+  if (target_cpu == "arm64") {
+    deps += [ ":analyze_snapshot" ]
+  }
 }
 shell_gpu_configuration("ohos_gpu_configuration") {
   enable_software = true
@@ -166,6 +169,8 @@ source_set("flutter_ohos_sources") {
     "//flutter/runtime",
     "//flutter/runtime:libdart",
     "//flutter/shell/common",
+    "//flutter/shell/common/shorebird",
+    "$dart_src/runtime/bin:elf_loader",
 
     #"//flutter/vulkan",
     "//flutter/skia",
@@ -573,6 +578,16 @@ shared_library("flutter_shell_native") {
   ldflags += [ "-limage_source" ]
   ldflags += [ "-lqos" ]
   ldflags += [ "-lnative_color_space_manager" ]
+  ldflags += [
+    "-Wl,-u,shorebird_init",
+    "-Wl,-u,shorebird_free_string",
+    "-Wl,-u,shorebird_free_update_result",
+    "-Wl,-u,shorebird_check_for_downloadable_update",
+    "-Wl,-u,shorebird_update_with_result",
+    "-Wl,-u,shorebird_next_boot_patch_number",
+    "-Wl,-u,shorebird_current_boot_patch_number",
+    "-Wl,-u,shorebird_validate_next_boot_patch",
+  ]
 
   public_configs = [ "//flutter:config" ]
 }

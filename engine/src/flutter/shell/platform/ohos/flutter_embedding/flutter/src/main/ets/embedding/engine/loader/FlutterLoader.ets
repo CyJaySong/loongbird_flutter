@@ -357,6 +357,31 @@ export default class FlutterLoader {
       Log.d(TAG, "Enable OHOS Hybrid Composition (HCPP) from buildinfo.json5.");
     }
 
+    // Read shorebird.yaml and app version metadata for release code push.
+    let shorebirdYaml: string = "";
+    let versionName: string = "";
+    let versionCode: string = "";
+    if (isRelease) {
+      try {
+        const yamlRaw = this.context!.resourceManager.getRawFileContentSync(
+          this.flutterApplicationInfo!.flutterAssetsDir + FILE_SEPARATOR + "shorebird.yaml"
+        );
+        const textDecoder = util.TextDecoder.create('utf-8', { ignoreBOM: true });
+        shorebirdYaml = textDecoder.decodeWithStream(yamlRaw, { stream: false });
+      } catch (e) {
+        Log.d(TAG, "shorebird.yaml not found in rawfile assets.");
+      }
+      try {
+        const bundleInfo = bundleManager.getBundleInfoForSelfSync(
+          bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT
+        );
+        versionName = bundleInfo.versionName;
+        versionCode = String(bundleInfo.versionCode);
+      } catch (e) {
+        Log.e(TAG, "Failed to read bundleInfo for Shorebird: " + e);
+      }
+    }
+
     // Final initialization operation
     const costTime = Date.now() - this.initStartTimestampMillis;
     this.flutterNapi.init(
@@ -365,7 +390,10 @@ export default class FlutterLoader {
       kernelPath,
       this.initResult!.appStoragePath,
       this.initResult!.engineCachesPath!,
-      costTime
+      costTime,
+      shorebirdYaml,
+      versionName,
+      versionCode
     );
     this.initialized = true;
     Log.d(TAG, "ensureInitializationComplete")

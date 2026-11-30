@@ -120,7 +120,7 @@ source_set("runtime") {
     "//flutter/txt",
   ]
 
-  if (is_ios) {
+  if (is_ios || is_ohos) {
     deps += [ "//flutter/runtime/shorebird:patch_cache" ]
   }
 }

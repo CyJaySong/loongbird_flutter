@@ -235,6 +235,23 @@ class OhosAot extends AotElfBase {
     if (snapshotExitCode != 0) {
       throw Exception('AOT snapshotter exited with code $snapshotExitCode');
     }
+    if (buildMode == BuildMode.release && targetPlatform == TargetPlatform.ohos_arm64) {
+      final String ohosOutputDir = environment.fileSystem.path.join(
+        environment.projectDir.path,
+        getOhosBuildDirectory(),
+      );
+      await LinkSupplement.create(
+        environment,
+        inputBuildDir: environment.buildDir.path,
+        outputBuildDir: ohosOutputDir,
+      );
+      final File appDill = environment.buildDir.childFile('app.dill');
+      if (appDill.existsSync()) {
+        appDill.copySync(
+          environment.fileSystem.path.join(ohosOutputDir, 'shorebird', 'app.dill'),
+        );
+      }
+    }
     if (environment.defines[kDeferredComponents] == 'true') {
       // Parse the manifest for .so paths
       final List<LoadingUnit> loadingUnits = LoadingUnit.parseLoadingUnitManifest(

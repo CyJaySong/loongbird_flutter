@@ -84,6 +84,14 @@ static std::shared_ptr<const fml::Mapping> SearchMapping(
 
   // Look in application specified native library if specified.
   for (const std::string& path : native_library_paths) {
+#if SHOREBIRD_USE_INTERPRETER
+    // .vmcode patches are loaded read-only via TryLoadFromPatch() and are not
+    // dlopen-able shared libraries (especially on OHOS where private dlopen is
+    // denied by MUSL-LDSO). Skip them when searching for base VM snapshots.
+    if (path.find(".vmcode") != std::string::npos) {
+      continue;
+    }
+#endif  // SHOREBIRD_USE_INTERPRETER
     auto native_library = fml::NativeLibrary::Create(path.c_str());
     auto symbol_mapping = std::make_unique<const fml::SymbolMapping>(
         native_library, native_library_symbol_name);

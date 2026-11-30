@@ -171,7 +171,10 @@ export default class FlutterNapi {
     bundlePath: string,
     appStoragePath: string,
     engineCachesPath: string,
-    initTimeMillis: number) {
+    initTimeMillis: number,
+    shorebirdYaml: string = "",
+    versionName: string = "",
+    versionCode: string = "") {
     if (FlutterNapi.hasInit) {
       Log.e(TAG, "the engine has init");
       return;
@@ -185,7 +188,8 @@ export default class FlutterNapi {
       "args": args,
     }));
     let code: number | null = flutter.nativeInit(context, args, bundlePath, appStoragePath,
-      engineCachesPath, initTimeMillis, deviceInfo.productModel);
+      engineCachesPath, initTimeMillis, deviceInfo.productModel,
+      shorebirdYaml, versionName, versionCode);
     FlutterNapi.hasInit = code == 0;
     Log.d(TAG, "init code=" + code + ", FlutterNapi.hasInit" + FlutterNapi.hasInit);
   }

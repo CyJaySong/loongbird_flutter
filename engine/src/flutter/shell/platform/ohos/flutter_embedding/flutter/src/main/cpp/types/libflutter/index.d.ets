@@ -76,7 +76,10 @@ export const nativeInit: (
   appStoragePath: string,
   engineCachesPath: string,
   initTimeMillis: number,
-  productModel: string
+  productModel: string,
+  shorebirdYaml?: string,
+  versionName?: string,
+  versionCode?: string
 ) => number | null;
 
 /**

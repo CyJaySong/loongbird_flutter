@@ -796,6 +796,10 @@ def to_gn_args(args):
   if args.target_os in ['android', 'ohos'] and gn_args['target_cpu'] in ['x64', 'arm64']:
     gn_args['dart_use_compressed_pointers'] = True
 
+  if args.target_os == 'ohos' and args.runtime_mode == 'release' and gn_args['target_cpu'] == 'arm64':
+    gn_args['shorebird_runtime'] = True
+    gn_args['verify_sdk_hash'] = False
+
   if args.target_os == 'fuchsia':
     gn_args['gn_configs_path'] = '//flutter/build/config/fuchsia/gn_configs.gni'
     gn_args['fuchsia_gn_sdk'] = '//flutter/tools/fuchsia/gn-sdk'

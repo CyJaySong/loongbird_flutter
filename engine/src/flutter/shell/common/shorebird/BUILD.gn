@@ -6,6 +6,10 @@ if (is_ios || is_mac) {
   import("//build/config/darwin/darwin_sdk.gni")
 }
 
+if (is_ohos) {
+  import("//build/toolchain/custom/custom.gni")
+}
+
 source_set("snapshots_data_handle") {
   sources = [
     "snapshots_data_handle.cc",
@@ -77,6 +81,13 @@ if (shorebird_updater_supported) {
       args += [
         "--mac-deployment-target",
         mac_deployment_target,
+      ]
+    }
+
+    if (is_ohos && custom_toolchain != "") {
+      args += [
+        "--ohos-toolchain",
+        custom_toolchain,
       ]
     }
 
