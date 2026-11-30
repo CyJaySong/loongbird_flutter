@@ -1,0 +1,512 @@
+name: Loongbird Apple & Android Engine CI (macOS ARM64/x64, iOS ARM64, Android 3-ABI)
+
+# Builds and verifies all remaining Google-branch Loongbird platforms & CPU architectures
+# alongside `loongbird_desktop_ci.yml` (Linux x64/ARM64 & Windows x64/ARM64):
+#   * macOS ARM64 (`macos-15`): Dart SDK + FlutterMacOS + gen_snapshot + patch + 5-run RSA-2048 strict hot-update
+#   * macOS x64 (`macos-15-intel`): Dart SDK + FlutterMacOS + gen_snapshot + patch + 5-run RSA-2048 strict hot-update
+#   * iOS ARM64 (`macos-15`): Flutter.framework + gen_snapshot_arm64 + analyze_snapshot_arm64 + aot-tools.dill + 2-pass DD link + bidiff
+#   * Android 3-ABI (`ubuntu-22.04`, arm64/arm/x64): libflutter.so + flutter.jar + gen_snapshot + 3-ABI ELF/ABI/AOT/bidiff verification
+
+permissions:
+  contents: read
+  actions: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: 'Targets to build & verify'
+        type: choice
+        default: all
+        options:
+          - all
+          - macos-arm64
+          - macos-x64
+          - ios-arm64
+          - android
+      run_verify:
+        description: 'Run pure-engine functional verification'
+        type: boolean
+        default: true
+
+concurrency:
+  group: loongbird-apple-android-ci-${{ github.ref }}-${{ inputs.targets }}
+  cancel-in-progress: false
+
+jobs:
+  # ==========================================================================
+  # macOS ARM64 (Apple Silicon) — Build + 5-Run Live RSA-2048 Strict Hot-Update
+  # ==========================================================================
+  macos-arm64:
+    if: ${{ inputs.targets == 'all' || inputs.targets == 'macos-arm64' }}
+    runs-on: macos-15
+    timeout-minutes: 180
+    name: '🍎 macOS ARM64 Engine Build & 5-Run RSA-2048 Verification'
+    steps:
+      - name: Checkout loongbird_flutter
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Resolve ENGINE_REV & install Rust target
+        run: |
+          ENGINE_REV="$(tr -d '[:space:]' < bin/internal/engine.version)"
+          echo "ENGINE_REV=$ENGINE_REV" >> "$GITHUB_ENV"
+          rustup target add aarch64-apple-darwin
+          brew install ninja || true
+
+      - name: Configure git auth & depot_tools
+        env:
+          LOONGBIRD_GITHUB_TOKEN: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
+        run: |
+          if [ -n "$LOONGBIRD_GITHUB_TOKEN" ]; then
+            git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/cyjaysong/loongbird_dart_sdk".insteadOf "https://github.com/cyjaysong/loongbird_dart_sdk"
+            git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/CyJaySong/loongbird_dart_sdk".insteadOf "https://github.com/CyJaySong/loongbird_dart_sdk"
+          fi
+          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$HOME/depot_tools"
+          echo "$HOME/depot_tools" >> "$GITHUB_PATH"
+
+      - name: gclient sync (minimal macOS host deps)
+        run: |
+          cat > .gclient <<'EOF'
+          solutions = [
+            {
+              "name": ".",
+              "url": "https://github.com/cyjaysong/loongbird_flutter.git",
+              "deps_file": "DEPS",
+              "managed": False,
+              "custom_vars": {
+                "download_android_deps": False,
+                "download_fuchsia_deps": False,
+                "download_emsdk": False,
+                "download_esbuild": False,
+                "download_jdk": False,
+                "download_dart_sdk": False,
+                "setup_githooks": False,
+              },
+            },
+          ]
+          EOF
+          gclient sync --no-history --shallow --delete_unversioned_trees
+
+      - name: Build macOS ARM64 host_release (dart_sdk + FlutterMacOS + gen_snapshot) & patch CLI
+        run: |
+          cargo build --release --target aarch64-apple-darwin \
+            --manifest-path engine/src/flutter/third_party/updater/patch/Cargo.toml
+
+          python3 shorebird/ci/loongbird/run_gn.py -- --mac-cpu=arm64 --runtime-mode=release
+          ninja -C engine/src/out/host_release_arm64 \
+            dart_sdk \
+            flutter/shell/platform/darwin/macos:flutter_framework \
+            flutter/third_party/dart/runtime/bin:gen_snapshot
+
+      - name: Package & stage macOS ARM64 artifacts
+        run: |
+          mkdir -p staged_tmp/fw staged_tmp/gs
+          xcodebuild -create-xcframework \
+            -framework engine/src/out/host_release_arm64/FlutterMacOS.framework \
+            -output staged_tmp/fw/FlutterMacOS.xcframework
+          (cd staged_tmp/fw && zip -qry ../framework.zip FlutterMacOS.xcframework)
+          cp engine/src/out/host_release_arm64/gen_snapshot staged_tmp/gs/gen_snapshot_arm64
+          chmod +x staged_tmp/gs/gen_snapshot_arm64
+          (cd staged_tmp/gs && zip -q ../gen_snapshot.zip gen_snapshot_arm64)
+
+          python3 shorebird/ci/loongbird/upload_artifacts.py \
+            --zip-dir "engine/src/out/host_release_arm64/dart-sdk=staged_tmp/dart-sdk-darwin-arm64.zip:dart-sdk" \
+            --zip-file "engine/src/flutter/third_party/updater/target/aarch64-apple-darwin/release/patch=staged_tmp/patch-darwin-arm64.zip:patch" \
+            --stage-dir staged_artifacts \
+            --map "staged_tmp/dart-sdk-darwin-arm64.zip=flutter_infra_release/flutter/${ENGINE_REV}/dart-sdk-darwin-arm64.zip" \
+            --map "staged_tmp/framework.zip=flutter_infra_release/flutter/${ENGINE_REV}/darwin-x64-release/framework.zip" \
+            --map "staged_tmp/gen_snapshot.zip=flutter_infra_release/flutter/${ENGINE_REV}/darwin-x64-release/gen_snapshot.zip" \
+            --map "staged_tmp/patch-darwin-arm64.zip=shorebird/${ENGINE_REV}/patch-darwin-arm64.zip"
+
+      - name: Run 4-stage macOS ARM64 pure-engine 5-run RSA-2048 strict hot-update verification
+        if: ${{ inputs.run_verify }}
+        run: |
+          python3 shorebird/ci/loongbird/verify_engine.py \
+            --platform macos \
+            --arch arm64 \
+            --artifacts-dir staged_artifacts \
+            --flutter-root "$PWD" \
+            --engine-rev "$ENGINE_REV"
+
+      - name: Upload GitHub Actions artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: loongbird-macos-arm64-release-${{ env.ENGINE_REV }}
+          path: staged_artifacts
+          retention-days: 14
+
+  # ==========================================================================
+  # macOS x64 (Intel) — Build + 5-Run Live RSA-2048 Strict Hot-Update
+  # ==========================================================================
+  macos-x64:
+    if: ${{ inputs.targets == 'all' || inputs.targets == 'macos-x64' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 210
+    name: '🍏 macOS x64 Engine Build & 5-Run RSA-2048 Verification'
+    steps:
+      - name: Checkout loongbird_flutter
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Resolve ENGINE_REV & install Rust target
+        run: |
+          ENGINE_REV="$(tr -d '[:space:]' < bin/internal/engine.version)"
+          echo "ENGINE_REV=$ENGINE_REV" >> "$GITHUB_ENV"
+          rustup target add x86_64-apple-darwin
+          brew install ninja || true
+
+      - name: Configure git auth & depot_tools
+        env:
+          LOONGBIRD_GITHUB_TOKEN: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
+        run: |
+          if [ -n "$LOONGBIRD_GITHUB_TOKEN" ]; then
+            git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/cyjaysong/loongbird_dart_sdk".insteadOf "https://github.com/cyjaysong/loongbird_dart_sdk"
+            git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/CyJaySong/loongbird_dart_sdk".insteadOf "https://github.com/CyJaySong/loongbird_dart_sdk"
+          fi
+          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$HOME/depot_tools"
+          echo "$HOME/depot_tools" >> "$GITHUB_PATH"
+
+      - name: gclient sync (minimal macOS host deps)
+        run: |
+          cat > .gclient <<'EOF'
+          solutions = [
+            {
+              "name": ".",
+              "url": "https://github.com/cyjaysong/loongbird_flutter.git",
+              "deps_file": "DEPS",
+              "managed": False,
+              "custom_vars": {
+                "download_android_deps": False,
+                "download_fuchsia_deps": False,
+                "download_emsdk": False,
+                "download_esbuild": False,
+                "download_jdk": False,
+                "download_dart_sdk": False,
+                "setup_githooks": False,
+              },
+            },
+          ]
+          EOF
+          gclient sync --no-history --shallow --delete_unversioned_trees
+
+      - name: Build macOS x64 host_release (dart_sdk + FlutterMacOS + gen_snapshot) & patch CLI
+        run: |
+          cargo build --release --target x86_64-apple-darwin \
+            --manifest-path engine/src/flutter/third_party/updater/patch/Cargo.toml
+
+          python3 shorebird/ci/loongbird/run_gn.py -- --mac-cpu=x64 --runtime-mode=release
+          ninja -C engine/src/out/host_release \
+            dart_sdk \
+            flutter/shell/platform/darwin/macos:flutter_framework \
+            flutter/third_party/dart/runtime/bin:gen_snapshot
+
+      - name: Package & stage macOS x64 artifacts
+        run: |
+          mkdir -p staged_tmp/fw staged_tmp/gs
+          xcodebuild -create-xcframework \
+            -framework engine/src/out/host_release/FlutterMacOS.framework \
+            -output staged_tmp/fw/FlutterMacOS.xcframework
+          (cd staged_tmp/fw && zip -qry ../framework.zip FlutterMacOS.xcframework)
+          cp engine/src/out/host_release/gen_snapshot staged_tmp/gs/gen_snapshot_x64
+          chmod +x staged_tmp/gs/gen_snapshot_x64
+          (cd staged_tmp/gs && zip -q ../gen_snapshot.zip gen_snapshot_x64)
+
+          python3 shorebird/ci/loongbird/upload_artifacts.py \
+            --zip-dir "engine/src/out/host_release/dart-sdk=staged_tmp/dart-sdk-darwin-x64.zip:dart-sdk" \
+            --zip-file "engine/src/flutter/third_party/updater/target/x86_64-apple-darwin/release/patch=staged_tmp/patch-darwin-x64.zip:patch" \
+            --stage-dir staged_artifacts \
+            --map "staged_tmp/dart-sdk-darwin-x64.zip=flutter_infra_release/flutter/${ENGINE_REV}/dart-sdk-darwin-x64.zip" \
+            --map "staged_tmp/framework.zip=flutter_infra_release/flutter/${ENGINE_REV}/darwin-x64-release/framework.zip" \
+            --map "staged_tmp/gen_snapshot.zip=flutter_infra_release/flutter/${ENGINE_REV}/darwin-x64-release/gen_snapshot.zip" \
+            --map "staged_tmp/patch-darwin-x64.zip=shorebird/${ENGINE_REV}/patch-darwin-x64.zip"
+
+      - name: Run 4-stage macOS x64 pure-engine 5-run RSA-2048 strict hot-update verification
+        if: ${{ inputs.run_verify }}
+        run: |
+          python3 shorebird/ci/loongbird/verify_engine.py \
+            --platform macos \
+            --arch x64 \
+            --artifacts-dir staged_artifacts \
+            --flutter-root "$PWD" \
+            --engine-rev "$ENGINE_REV"
+
+      - name: Upload GitHub Actions artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: loongbird-macos-x64-release-${{ env.ENGINE_REV }}
+          path: staged_artifacts
+          retention-days: 14
+
+  # ==========================================================================
+  # iOS ARM64 — Build Flutter.framework + gen_snapshot + analyze_snapshot + aot-tools + Verify
+  # ==========================================================================
+  ios-arm64:
+    if: ${{ inputs.targets == 'all' || inputs.targets == 'ios-arm64' }}
+    runs-on: macos-15
+    timeout-minutes: 180
+    name: '📱 iOS ARM64 Release Engine & 2-Pass DD Linker Verification'
+    steps:
+      - name: Checkout loongbird_flutter
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Resolve ENGINE_REV & install Rust targets
+        run: |
+          ENGINE_REV="$(tr -d '[:space:]' < bin/internal/engine.version)"
+          echo "ENGINE_REV=$ENGINE_REV" >> "$GITHUB_ENV"
+          rustup target add aarch64-apple-ios aarch64-apple-darwin
+          brew install ninja || true
+
+      - name: Configure git auth & depot_tools
+        env:
+          LOONGBIRD_GITHUB_TOKEN: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
+        run: |
+          if [ -n "$LOONGBIRD_GITHUB_TOKEN" ]; then
+            git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/cyjaysong/loongbird_dart_sdk".insteadOf "https://github.com/cyjaysong/loongbird_dart_sdk"
+            git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/CyJaySong/loongbird_dart_sdk".insteadOf "https://github.com/CyJaySong/loongbird_dart_sdk"
+          fi
+          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$HOME/depot_tools"
+          echo "$HOME/depot_tools" >> "$GITHUB_PATH"
+
+      - name: gclient sync (iOS deps + prebuilt macos-arm64 Dart SDK)
+        run: |
+          cat > .gclient <<'EOF'
+          solutions = [
+            {
+              "name": ".",
+              "url": "https://github.com/cyjaysong/loongbird_flutter.git",
+              "deps_file": "DEPS",
+              "managed": False,
+              "custom_vars": {
+                "download_android_deps": False,
+                "download_fuchsia_deps": False,
+                "download_emsdk": False,
+                "download_esbuild": False,
+                "download_jdk": False,
+                "download_dart_sdk": True,
+                "setup_githooks": False,
+              },
+            },
+          ]
+          EOF
+          gclient sync --no-history --shallow --delete_unversioned_trees
+
+      - name: Build iOS ARM64 Flutter.framework, gen_snapshot_arm64, analyze_snapshot_arm64, aot-tools.dill & patch
+        run: |
+          cargo build --release --target aarch64-apple-darwin \
+            --manifest-path engine/src/flutter/third_party/updater/patch/Cargo.toml
+
+          python3 shorebird/ci/loongbird/run_gn.py -- --ios --runtime-mode=release
+          ninja -C engine/src/out/ios_release \
+            flutter/shell/platform/darwin/ios:flutter_framework \
+            flutter/lib/snapshot:create_macos_gen_snapshot_arm64_arm64 \
+            flutter/lib/snapshot:create_macos_analyze_snapshot_arm64_arm64 \
+            flutter/third_party/dart/runtime/vm:vm_platform_product
+
+          DART_BIN="$GITHUB_WORKSPACE/engine/src/flutter/prebuilts/macos-arm64/dart-sdk/bin/dart"
+          (
+            cd engine/src/flutter/third_party/dart/pkg/aot_tools
+            "$DART_BIN" pub get --no-precompile
+            "$DART_BIN" compile kernel bin/aot_tools.dart \
+              -o "$GITHUB_WORKSPACE/engine/src/out/ios_release/aot-tools.dill"
+          )
+
+      - name: Stage iOS ARM64 artifacts
+        run: |
+          mkdir -p staged_tmp/ios
+          cp -a engine/src/out/ios_release/Flutter.framework staged_tmp/ios/
+          cp engine/src/out/ios_release/artifacts_arm64/gen_snapshot_arm64 staged_tmp/ios/gen_snapshot_arm64
+          cp engine/src/out/ios_release/artifacts_arm64/analyze_snapshot_arm64 staged_tmp/ios/analyze_snapshot_arm64
+          (cd staged_tmp/ios && zip -qry ../ios-release-bundle.zip Flutter.framework gen_snapshot_arm64 analyze_snapshot_arm64)
+
+          python3 shorebird/ci/loongbird/upload_artifacts.py \
+            --zip-file "engine/src/flutter/third_party/updater/target/aarch64-apple-darwin/release/patch=staged_tmp/patch-darwin-arm64.zip:patch" \
+            --stage-dir staged_artifacts \
+            --map "staged_tmp/ios-release-bundle.zip=flutter_infra_release/flutter/${ENGINE_REV}/ios-release/ios-release-bundle.zip" \
+            --map "engine/src/out/ios_release/aot-tools.dill=shorebird/${ENGINE_REV}/aot-tools.dill" \
+            --map "staged_tmp/patch-darwin-arm64.zip=shorebird/${ENGINE_REV}/patch-darwin-arm64.zip"
+
+      - name: Upload GitHub Actions artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: loongbird-ios-arm64-release-${{ env.ENGINE_REV }}
+          path: staged_artifacts
+          retention-days: 14
+
+      - name: Run pure-engine iOS ARM64 verification (Mach-O ABI + 2-pass DD link + bidiff)
+        if: ${{ inputs.run_verify }}
+        run: |
+          python3 shorebird/ci/loongbird/verify_mobile_engine.py \
+            --target ios \
+            --artifacts-dir staged_artifacts \
+            --engine-rev "$ENGINE_REV" \
+            --dart-sdk "$PWD/engine/src/flutter/prebuilts/macos-arm64/dart-sdk" \
+            --platform-dill "$PWD/engine/src/out/ios_release/vm_platform_product.dill"
+
+  # ==========================================================================
+  # Android 3-ABI Engine (arm64, arm, x64) — Build libflutter.so + flutter.jar + gen_snapshot
+  # ==========================================================================
+  android-engine-release:
+    if: ${{ inputs.targets == 'all' || inputs.targets == 'android' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cpu: arm64
+            gn_cpu_flag: '--android-cpu=arm64'
+            out_dir: android_release_arm64
+            archive_subdir: android-arm64-release
+            rust_target: aarch64-linux-android
+          - cpu: arm
+            gn_cpu_flag: '--android-cpu=arm'
+            out_dir: android_release
+            archive_subdir: android-arm-release
+            rust_target: armv7-linux-androideabi
+          - cpu: x64
+            gn_cpu_flag: '--android-cpu=x64'
+            out_dir: android_release_x64
+            archive_subdir: android-x64-release
+            rust_target: x86_64-linux-android
+    name: '🤖 Android ${{ matrix.cpu }} Release Engine (libflutter.so + flutter.jar + gen_snapshot)'
+    steps:
+      - name: Checkout loongbird_flutter
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Resolve ENGINE_REV & free disk space
+        run: |
+          ENGINE_REV="$(tr -d '[:space:]' < bin/internal/engine.version)"
+          echo "ENGINE_REV=$ENGINE_REV" >> "$GITHUB_ENV"
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Install build deps & Rust Android target
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build unzip curl binutils llvm
+          rustup target add ${{ matrix.rust_target }}
+
+      - name: Configure git auth & depot_tools
+        env:
+          LOONGBIRD_GITHUB_TOKEN: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
+        run: |
+          if [ -n "$LOONGBIRD_GITHUB_TOKEN" ]; then
+            git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/cyjaysong/loongbird_dart_sdk".insteadOf "https://github.com/cyjaysong/loongbird_dart_sdk"
+            git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/CyJaySong/loongbird_dart_sdk".insteadOf "https://github.com/CyJaySong/loongbird_dart_sdk"
+          fi
+          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$HOME/depot_tools"
+          echo "$HOME/depot_tools" >> "$GITHUB_PATH"
+
+      - name: gclient sync (Android engine + JDK deps)
+        run: |
+          cat > .gclient <<'EOF'
+          solutions = [
+            {
+              "name": ".",
+              "url": "https://github.com/cyjaysong/loongbird_flutter.git",
+              "deps_file": "DEPS",
+              "managed": False,
+              "custom_vars": {
+                "download_android_deps": True,
+                "download_fuchsia_deps": False,
+                "download_emsdk": False,
+                "download_esbuild": False,
+                "download_jdk": True,
+                "download_dart_sdk": False,
+                "setup_githooks": False,
+              },
+            },
+          ]
+          EOF
+          gclient sync --no-history --shallow --delete_unversioned_trees
+
+      - name: Build Android ${{ matrix.cpu }} engine artifacts & gen_snapshot
+        run: |
+          python3 shorebird/ci/loongbird/run_gn.py -- --android ${{ matrix.gn_cpu_flag }} --runtime-mode=release
+          ninja -C "engine/src/out/${{ matrix.out_dir }}" \
+            flutter/shell/platform/android:flutter_shell_native \
+            flutter/shell/platform/android:flutter_jar_zip \
+            flutter/shell/platform/android:gen_snapshot
+
+          if [ "${{ matrix.cpu }}" = "arm64" ]; then
+            cargo build --release --manifest-path engine/src/flutter/third_party/updater/patch/Cargo.toml
+          fi
+
+      - name: Stage Android ${{ matrix.cpu }} engine artifacts
+        run: |
+          LIBFLUTTER="engine/src/out/${{ matrix.out_dir }}/lib.stripped/libflutter.so"
+          if [ ! -f "$LIBFLUTTER" ]; then
+            LIBFLUTTER="engine/src/out/${{ matrix.out_dir }}/libflutter.so"
+          fi
+          if [ "${{ matrix.cpu }}" = "arm64" ]; then
+            python3 shorebird/ci/loongbird/upload_artifacts.py \
+              --zip-file "${LIBFLUTTER}=staged_tmp/libflutter.zip:libflutter.so" \
+              --zip-file "engine/src/flutter/third_party/updater/target/release/patch=staged_tmp/patch-linux-x64.zip:patch" \
+              --stage-dir staged_artifacts \
+              --map "staged_tmp/libflutter.zip=flutter_infra_release/flutter/${ENGINE_REV}/${{ matrix.archive_subdir }}/libflutter.zip" \
+              --map "engine/src/out/${{ matrix.out_dir }}/zip_archives/${{ matrix.archive_subdir }}/artifacts.zip=flutter_infra_release/flutter/${ENGINE_REV}/${{ matrix.archive_subdir }}/artifacts.zip" \
+              --map "engine/src/out/${{ matrix.out_dir }}/zip_archives/${{ matrix.archive_subdir }}/linux-x64.zip=flutter_infra_release/flutter/${ENGINE_REV}/${{ matrix.archive_subdir }}/linux-x64.zip" \
+              --map "staged_tmp/patch-linux-x64.zip=shorebird/${ENGINE_REV}/patch-linux-x64.zip"
+          else
+            python3 shorebird/ci/loongbird/upload_artifacts.py \
+              --zip-file "${LIBFLUTTER}=staged_tmp/libflutter.zip:libflutter.so" \
+              --stage-dir staged_artifacts \
+              --map "staged_tmp/libflutter.zip=flutter_infra_release/flutter/${ENGINE_REV}/${{ matrix.archive_subdir }}/libflutter.zip" \
+              --map "engine/src/out/${{ matrix.out_dir }}/zip_archives/${{ matrix.archive_subdir }}/artifacts.zip=flutter_infra_release/flutter/${ENGINE_REV}/${{ matrix.archive_subdir }}/artifacts.zip" \
+              --map "engine/src/out/${{ matrix.out_dir }}/zip_archives/${{ matrix.archive_subdir }}/linux-x64.zip=flutter_infra_release/flutter/${ENGINE_REV}/${{ matrix.archive_subdir }}/linux-x64.zip"
+          fi
+
+      - name: Upload GitHub Actions artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: loongbird-android-engine-${{ matrix.cpu }}-${{ env.ENGINE_REV }}
+          path: staged_artifacts
+          retention-days: 14
+
+  verify-android-engine:
+    if: ${{ !cancelled() && inputs.run_verify && (inputs.targets == 'all' || inputs.targets == 'android') }}
+    needs:
+      - android-engine-release
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    name: '🧪 Android 3-ABI Pure-Engine Verification (ELF ABI + AOT + bidiff)'
+    steps:
+      - name: Checkout loongbird_flutter
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Resolve ENGINE_REV & download 3-ABI artifacts
+        run: |
+          ENGINE_REV="$(tr -d '[:space:]' < bin/internal/engine.version)"
+          echo "ENGINE_REV=$ENGINE_REV" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: loongbird-android-engine-*
+          path: staged_artifacts
+          merge-multiple: true
+
+      - name: Download upstream 3.44.9 host Dart SDK for AOT kernel compilation
+        run: |
+          mkdir -p "$HOME/host_dart"
+          curl -fSL --retry 3 \
+            "https://storage.googleapis.com/flutter_infra_release/flutter/5a2a6a42cce67f965cf540fcecf616faca624aa1/dart-sdk-linux-x64.zip" \
+            -o "$HOME/host_dart/dart-sdk.zip"
+          unzip -q "$HOME/host_dart/dart-sdk.zip" -d "$HOME/host_dart"
+
+      - name: Run Android 3-ABI pure-engine verification
+        run: |
+          python3 shorebird/ci/loongbird/verify_mobile_engine.py \
+            --target android \
+            --artifacts-dir staged_artifacts \
+            --engine-rev "$ENGINE_REV" \
+            --dart-sdk "$HOME/host_dart/dart-sdk"
