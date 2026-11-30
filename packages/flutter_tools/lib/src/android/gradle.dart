@@ -29,6 +29,7 @@ import '../convert.dart';
 import '../flutter_manifest.dart';
 import '../globals.dart' as globals;
 import '../project.dart';
+import '../shorebird/android_build_trace_session.dart';
 import 'android_builder.dart';
 import 'android_studio.dart';
 import 'gradle_errors.dart';
@@ -278,6 +279,7 @@ class AndroidGradleBuilder implements AndroidBuilder {
     VoidCallback? postRunTask,
     int? maxRetries,
     _OutputParser? outputParser,
+    void Function(Process process)? onStart,
   }) async {
     final bool usesAndroidX = isAppUsingAndroidX(project.android.hostAppGradleRoot);
     final String? agpVersion = gradle.getAgpVersion(
@@ -354,6 +356,7 @@ class AndroidGradleBuilder implements AndroidBuilder {
         allowReentrantFlutter: true,
         environment: _java?.environment,
         mapFunction: consumeLog,
+        onStart: onStart,
       );
     } on ProcessException catch (exception) {
       consumeLog(exception.toString());
@@ -482,7 +485,12 @@ class AndroidGradleBuilder implements AndroidBuilder {
       return;
     }
 
-    // Assembly work starts here.
+    final AndroidBuildTraceSession? traceSession = AndroidBuildTraceSession.maybeStart(
+      androidBuildInfo,
+      _fileSystem,
+      project.android.buildDirectory,
+    );
+
     final BuildInfo buildInfo = androidBuildInfo.buildInfo;
     final String assembleTask = isBuildingBundle
         ? getBundleTaskFor(buildInfo)
@@ -559,6 +567,7 @@ class AndroidGradleBuilder implements AndroidBuilder {
       }
     }
     options.addAll(androidBuildInfo.buildInfo.toGradleConfig());
+    options.addAll(traceSession?.extraGradleOptions(assembleTask) ?? const <String>[]);
     if (buildInfo.fileSystemRoots.isNotEmpty) {
       options.add('-Pfilesystem-roots=${buildInfo.fileSystemRoots.join('|')}');
     }
@@ -572,8 +581,10 @@ class AndroidGradleBuilder implements AndroidBuilder {
     final int exitCode = await _runGradleTask(
       assembleTask,
       preRunTask: () {
+        traceSession?.onGradleAboutToStart();
         sw = Stopwatch()..start();
       },
+      onStart: (process) => traceSession?.onGradleSpawn(process),
       postRunTask: () {
         final Duration elapsedDuration = sw.elapsed;
         _analytics.send(
@@ -591,12 +602,20 @@ class AndroidGradleBuilder implements AndroidBuilder {
       gradleExecutablePath: gradleExecutablePath,
     );
 
+    traceSession?.onGradleFinished(assembleTask);
+
     if (exitCode != 0) {
+      traceSession?.abortOnGradleFailure();
       throwToolExit(
         'Gradle task $assembleTask failed with exit code $exitCode',
         exitCode: exitCode,
       );
     }
+
+    traceSession?.finish(
+      buildTarget: isBuildingBundle ? 'appbundle' : 'apk',
+      printStatus: _logger.printStatus,
+    );
 
     if (isBuildingBundle) {
       final File bundleFile = findBundleFile(project, buildInfo, _logger, _analytics);
@@ -719,10 +738,26 @@ class AndroidGradleBuilder implements AndroidBuilder {
     }
 
     if (!(result.stdout.contains('libapp.so.sym') || result.stdout.contains('libapp.so.dbg'))) {
-      _logger.printTrace(
-        'libapp.so.sym or libapp.so.dbg not present when checking final appbundle for debug symbols.',
+      // Shorebird-specific: demote upstream's fatal check to a warning.
+      //
+      // Upstream Flutter PR #181275 (3.44) inverted libapp.so strip
+      // responsibility — Flutter stopped stripping it, AGP is expected to,
+      // and this check fails the build if `.sym/.dbg` is absent. Shorebird
+      // flows that either keep libapp.so unstripped (legacy fixtures with
+      // `keepDebugSymbols.add("**/libapp.so")`) or pre-strip via
+      // `--extra-gen-snapshot-options=--strip` (obfuscated builds) both
+      // produce AABs without `libapp.so.sym`. Returning `true` here lets the
+      // build succeed; the trade-off is that Play Console won't get Dart
+      // crash symbols for these AABs. New apps should remove the legacy
+      // `keepDebugSymbols` line to re-enable AGP-side stripping.
+      _logger.printWarning(
+        'libapp.so.sym or libapp.so.dbg not present when checking final '
+        'appbundle for debug symbols. Play Console will not receive Dart '
+        'crash symbols for this build. To enable, remove '
+        '`packaging.jniLibs.keepDebugSymbols.add("**/libapp.so")` from '
+        'android/app/build.gradle.kts.',
       );
-      return false;
+      return true;
     }
 
     return true;

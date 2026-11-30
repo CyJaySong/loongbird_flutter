@@ -391,10 +391,14 @@ migration:
             'create_revision': String,
             'base_revision': String,
           }, logger)) {
-            final SupportedPlatform platformValue = SupportedPlatform.values.firstWhere(
-              (SupportedPlatform val) =>
-                  val.toString() == 'SupportedPlatform.${platformYamlMap['platform'] as String}',
+            final String platformName = platformYamlMap['platform'] as String;
+            final Iterable<SupportedPlatform> matched = SupportedPlatform.values.where(
+              (SupportedPlatform val) => val.toString() == 'SupportedPlatform.$platformName',
             );
+            if (matched.isEmpty) {
+              continue;
+            }
+            final SupportedPlatform platformValue = matched.first;
             platformConfigs[platformValue] = MigratePlatformConfig(
               platform: platformValue,
               createRevision: platformYamlMap['create_revision'] as String?,
