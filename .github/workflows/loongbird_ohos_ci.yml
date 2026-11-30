@@ -1,4 +1,4 @@
-name: Loongbird OHOS ARM64 Engine & Multi-Host Tools CI
+name: Loongbird 鸿蒙（OHOS ARM64）引擎构建与验证
 
 # Builds and verifies HarmonyOS / OpenHarmony (OHOS) ARM64 Loongbird artifacts
 # directly via `DEPS_ohos` (no manual third_party overlay loops):
@@ -14,14 +14,37 @@ name: Loongbird OHOS ARM64 Engine & Multi-Host Tools CI
 #     (zero OHOS NDK download required on Windows).
 
 permissions:
-  contents: read
+  contents: write
   actions: read
 
 on:
+  workflow_call:
+    inputs:
+      hosts:
+        type: string
+        default: all
+      ohos_sdk_url:
+        type: string
+        default: 'https://repo.huaweicloud.com/openharmony/os/6.0-Release/ohos-sdk-windows_linux-public.tar.gz'
+      ohos_mac_arm64_sdk_url:
+        type: string
+        default: 'https://repo.huaweicloud.com/openharmony/os/6.0-Release/L2-SDK-MAC-M1-PUBLIC.tar.gz'
+      ohos_mac_x64_sdk_url:
+        type: string
+        default: 'https://repo.huaweicloud.com/openharmony/os/6.0-Release/ohos-sdk-mac-public.tar.gz'
+      run_verify:
+        type: boolean
+        default: true
+      upload_to_github_release:
+        type: boolean
+        default: false
+      github_release_repo:
+        type: string
+        default: ''
   workflow_dispatch:
     inputs:
       hosts:
-        description: 'OHOS host shards to build/verify (all, linux, macos, macos-arm64, macos-x64, windows)'
+        description: '需要构建/验证的 OHOS 宿主机分片（all / linux / macos / macos-arm64 / macos-x64 / windows）'
         type: choice
         default: all
         options:
@@ -32,21 +55,29 @@ on:
           - macos-x64
           - windows
       ohos_sdk_url:
-        description: 'OpenHarmony 6.0-Release Linux/Windows SDK tarball URL'
+        description: 'OpenHarmony 6.0-Release Linux/Windows SDK 压缩包地址'
         type: string
         default: 'https://repo.huaweicloud.com/openharmony/os/6.0-Release/ohos-sdk-windows_linux-public.tar.gz'
       ohos_mac_arm64_sdk_url:
-        description: 'OpenHarmony 6.0-Release macOS ARM64 SDK tarball URL'
+        description: 'OpenHarmony 6.0-Release macOS ARM64 SDK 压缩包地址'
         type: string
         default: 'https://repo.huaweicloud.com/openharmony/os/6.0-Release/L2-SDK-MAC-M1-PUBLIC.tar.gz'
       ohos_mac_x64_sdk_url:
-        description: 'OpenHarmony 6.0-Release macOS x64 SDK tarball URL'
+        description: 'OpenHarmony 6.0-Release macOS x64 SDK 压缩包地址'
         type: string
         default: 'https://repo.huaweicloud.com/openharmony/os/6.0-Release/ohos-sdk-mac-public.tar.gz'
       run_verify:
-        description: 'Run pure-engine OHOS ARM64 verification (ABI + 2-pass DD link + patch bidiff)'
+        description: '构建后执行纯引擎 OHOS ARM64 验证（ABI / 2-pass DD 链接 / patch bidiff）'
         type: boolean
         default: true
+      upload_to_github_release:
+        description: '直接将构建产物上传到 GitHub Release（engine-<ENGINE_REV>）'
+        type: boolean
+        default: false
+      github_release_repo:
+        description: 'Release 目标仓库（留空则使用当前仓库）'
+        type: string
+        default: ''
 
 concurrency:
   group: loongbird-ohos-ci-${{ github.ref }}-${{ inputs.hosts }}
@@ -194,6 +225,18 @@ jobs:
           path: staged_artifacts
           retention-days: 14
 
+      - name: Publish to GitHub Release
+        if: ${{ inputs.upload_to_github_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 shorebird/ci/loongbird/upload_artifacts.py \
+            --upload-dir staged_artifacts \
+            --upload-github-release \
+            --github-repo "${{ inputs.github_release_repo || github.repository }}" \
+            --engine-rev "$ENGINE_REV" \
+            --upstream-engine-rev "5a2a6a42cce67f965cf540fcecf616faca624aa1"
+
       - name: Run 3-stage OHOS ARM64 pure-engine verification
         if: ${{ inputs.run_verify }}
         run: |
@@ -331,6 +374,18 @@ jobs:
           name: loongbird-ohos-arm64-tools-darwin-arm64-${{ env.ENGINE_REV }}
           path: staged_artifacts
           retention-days: 14
+
+      - name: Publish to GitHub Release
+        if: ${{ inputs.upload_to_github_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 shorebird/ci/loongbird/upload_artifacts.py \
+            --upload-dir staged_artifacts \
+            --upload-github-release \
+            --github-repo "${{ inputs.github_release_repo || github.repository }}" \
+            --engine-rev "$ENGINE_REV" \
+            --upstream-engine-rev "5a2a6a42cce67f965cf540fcecf616faca624aa1"
 
       - name: Verify macOS ARM64 OHOS 2-pass DD linking & patch bidiff
         if: ${{ inputs.run_verify }}
@@ -471,6 +526,18 @@ jobs:
           path: staged_artifacts
           retention-days: 14
 
+      - name: Publish to GitHub Release
+        if: ${{ inputs.upload_to_github_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 shorebird/ci/loongbird/upload_artifacts.py \
+            --upload-dir staged_artifacts \
+            --upload-github-release \
+            --github-repo "${{ inputs.github_release_repo || github.repository }}" \
+            --engine-rev "$ENGINE_REV" \
+            --upstream-engine-rev "5a2a6a42cce67f965cf540fcecf616faca624aa1"
+
       - name: Verify macOS x64 OHOS 2-pass DD linking & patch bidiff
         if: ${{ inputs.run_verify }}
         run: |
@@ -541,6 +608,18 @@ jobs:
           name: loongbird-ohos-arm64-tools-darwin-universal-${{ env.ENGINE_REV }}
           path: staged_universal
           retention-days: 14
+
+      - name: Publish Universal macOS OHOS bundle to GitHub Release
+        if: ${{ inputs.upload_to_github_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 shorebird/ci/loongbird/upload_artifacts.py \
+            --upload-dir staged_universal \
+            --upload-github-release \
+            --github-repo "${{ inputs.github_release_repo || github.repository }}" \
+            --engine-rev "$ENGINE_REV" \
+            --upstream-engine-rev "5a2a6a42cce67f965cf540fcecf616faca624aa1"
 
   # ==========================================================================
   # Windows x64 — Native OHOS Host Tools (gen_snapshot.exe + analyze_snapshot.exe + patch.exe)
@@ -663,6 +742,19 @@ jobs:
           name: loongbird-ohos-arm64-tools-windows-x64-${{ env.ENGINE_REV }}
           path: staged_artifacts
           retention-days: 14
+
+      - name: Publish to GitHub Release
+        if: ${{ inputs.upload_to_github_release }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python shorebird/ci/loongbird/upload_artifacts.py `
+            --upload-dir staged_artifacts `
+            --upload-github-release `
+            --github-repo "${{ inputs.github_release_repo || github.repository }}" `
+            --engine-rev "$env:ENGINE_REV" `
+            --upstream-engine-rev "5a2a6a42cce67f965cf540fcecf616faca624aa1"
 
       - name: Verify Windows x64 OHOS 2-pass DD linking & patch.exe bidiff
         if: ${{ inputs.run_verify }}

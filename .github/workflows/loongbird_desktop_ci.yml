@@ -1,4 +1,4 @@
-name: Loongbird Desktop & Cross-Host CI (Linux & Windows)
+name: Loongbird 桌面端引擎构建与验证（Linux / Windows）
 
 # Builds all Linux x64 and Windows x64 Loongbird Engine / Dart SDK / Android
 # host gen_snapshot / patch CLI artifacts, uploads them to GitHub Actions
@@ -14,14 +14,46 @@ name: Loongbird Desktop & Cross-Host CI (Linux & Windows)
 #                               (only needed when upload_to_gateway=true or skip_existing_builds=true)
 
 permissions:
-  contents: read
+  contents: write
   actions: read
 
 on:
+  workflow_call:
+    inputs:
+      platforms:
+        type: string
+        default: all
+      verify_only:
+        type: boolean
+        default: false
+      build_host_debug:
+        type: boolean
+        default: false
+      upload_to_gateway:
+        type: boolean
+        default: false
+      upload_to_github_release:
+        type: boolean
+        default: false
+      github_release_repo:
+        type: string
+        default: ''
+      skip_existing_builds:
+        type: boolean
+        default: false
+      allow_413_fallback:
+        type: boolean
+        default: true
+      run_verify:
+        type: boolean
+        default: true
+      gateway_url:
+        type: string
+        default: ''
   workflow_dispatch:
     inputs:
       platforms:
-        description: 'Platforms to build/verify (all, linux, windows, arm64, linux-arm64, windows-arm64)'
+        description: '需要构建/验证的桌面平台（all / linux / windows / arm64 / linux-arm64 / windows-arm64）'
         type: choice
         default: all
         options:
@@ -32,31 +64,39 @@ on:
           - linux-arm64
           - windows-arm64
       verify_only:
-        description: 'Skip all build shards and only run pure-engine verification against latest GHA artifacts'
+        description: '跳过全部编译，仅拉取最新 GHA 产物执行纯引擎验证'
         type: boolean
         default: false
       build_host_debug:
-        description: 'Also build host_debug artifacts.zip (off by default: not needed for hot-update; gateway 302s upstream)'
+        description: '额外构建 host_debug artifacts.zip（默认关闭：热更无需，网关会自动 302 回源上游）'
         type: boolean
         default: false
       upload_to_gateway:
-        description: 'Publish built artifacts to a real Loongbird Gateway (off by default: engine-repo CI is self-contained)'
+        description: '将产物直接上传到自建引擎网关（默认关闭：推荐使用 GitHub Release 托管）'
         type: boolean
         default: false
+      upload_to_github_release:
+        description: '将构建产物上传到 GitHub Release（engine-<ENGINE_REV>，免费托管 + gh-proxy 加速）'
+        type: boolean
+        default: false
+      github_release_repo:
+        description: 'Release 目标仓库（留空则使用当前仓库）'
+        type: string
+        default: ''
       skip_existing_builds:
-        description: 'Skip build shards whose artifacts already exist on a real Gateway (off by default; requires upload_to_gateway credentials)'
+        description: '跳过网关上已存在产物的分片（默认关闭；需配置网关 Token）'
         type: boolean
         default: false
       allow_413_fallback:
-        description: 'Warn instead of failing if CDN returns HTTP 413 on large zips (still saved as GHA artifacts)'
+        description: '上传网关遇 HTTP 413 体积限制时仅告警不报错（仍保留在 GHA 产物中）'
         type: boolean
         default: true
       run_verify:
-        description: 'Run pure-engine Linux/Windows functional verification after builds'
+        description: '构建后执行 Linux / Windows 纯引擎功能与 5 轮 RSA-2048 严格热更验证'
         type: boolean
         default: true
       gateway_url:
-        description: 'Loongbird Engine Artifact Gateway base URL'
+        description: '自建引擎制品网关地址（仅 upload_to_gateway=true 时使用）'
         type: string
         default: 'https://api.loongbird.cyjay.fun'
 
@@ -196,6 +236,18 @@ jobs:
             --upload-dir staged_artifacts \
             $EXTRA_FLAGS
 
+      - name: Publish to GitHub Release
+        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_github_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 shorebird/ci/loongbird/upload_artifacts.py \
+            --upload-dir staged_artifacts \
+            --upload-github-release \
+            --github-repo "${{ inputs.github_release_repo || github.repository }}" \
+            --engine-rev "$ENGINE_REV" \
+            --upstream-engine-rev "5a2a6a42cce67f965cf540fcecf616faca624aa1"
+
   linux-host-debug:
     if: ${{ !inputs.verify_only && inputs.build_host_debug && (inputs.platforms == 'all' || inputs.platforms == 'linux') }}
     runs-on: ubuntu-22.04
@@ -308,6 +360,18 @@ jobs:
           python3 shorebird/ci/loongbird/upload_artifacts.py \
             --upload-dir staged_artifacts \
             $EXTRA_FLAGS
+
+      - name: Publish to GitHub Release
+        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_github_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 shorebird/ci/loongbird/upload_artifacts.py \
+            --upload-dir staged_artifacts \
+            --upload-github-release \
+            --github-repo "${{ inputs.github_release_repo || github.repository }}" \
+            --engine-rev "$ENGINE_REV" \
+            --upstream-engine-rev "5a2a6a42cce67f965cf540fcecf616faca624aa1"
 
   linux-android-gen-snapshot:
     if: ${{ !inputs.verify_only && (inputs.platforms == 'all' || inputs.platforms == 'linux') }}
@@ -424,6 +488,18 @@ jobs:
         run: |
           python3 shorebird/ci/loongbird/upload_artifacts.py \
             --upload-dir staged_artifacts
+
+      - name: Publish to GitHub Release
+        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_github_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 shorebird/ci/loongbird/upload_artifacts.py \
+            --upload-dir staged_artifacts \
+            --upload-github-release \
+            --github-repo "${{ inputs.github_release_repo || github.repository }}" \
+            --engine-rev "$ENGINE_REV" \
+            --upstream-engine-rev "5a2a6a42cce67f965cf540fcecf616faca624aa1"
 
   # ==========================================================================
   # WINDOWS x64 SHARDS
@@ -571,6 +647,19 @@ jobs:
           }
           python3 shorebird/ci/loongbird/upload_artifacts.py --upload-dir staged_artifacts @extra
 
+      - name: Publish to GitHub Release
+        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_github_release }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 shorebird/ci/loongbird/upload_artifacts.py `
+            --upload-dir staged_artifacts `
+            --upload-github-release `
+            --github-repo "${{ inputs.github_release_repo || github.repository }}" `
+            --engine-rev "$env:ENGINE_REV" `
+            --upstream-engine-rev "5a2a6a42cce67f965cf540fcecf616faca624aa1"
+
   windows-host-debug:
     if: ${{ !inputs.verify_only && inputs.build_host_debug && (inputs.platforms == 'all' || inputs.platforms == 'windows') }}
     runs-on: windows-2022
@@ -698,6 +787,19 @@ jobs:
             $extra += "--allow-413-fallback"
           }
           python3 shorebird/ci/loongbird/upload_artifacts.py --upload-dir staged_artifacts @extra
+
+      - name: Publish to GitHub Release
+        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_github_release }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 shorebird/ci/loongbird/upload_artifacts.py `
+            --upload-dir staged_artifacts `
+            --upload-github-release `
+            --github-repo "${{ inputs.github_release_repo || github.repository }}" `
+            --engine-rev "$env:ENGINE_REV" `
+            --upstream-engine-rev "5a2a6a42cce67f965cf540fcecf616faca624aa1"
 
   windows-android-gen-snapshot:
     if: ${{ !inputs.verify_only && (inputs.platforms == 'all' || inputs.platforms == 'windows') }}
@@ -841,6 +943,19 @@ jobs:
           LOONGBIRD_API_TOKEN: ${{ secrets.LOONGBIRD_API_TOKEN }}
         run: |
           python3 shorebird/ci/loongbird/upload_artifacts.py --upload-dir staged_artifacts
+
+      - name: Publish to GitHub Release
+        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_github_release }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 shorebird/ci/loongbird/upload_artifacts.py `
+            --upload-dir staged_artifacts `
+            --upload-github-release `
+            --github-repo "${{ inputs.github_release_repo || github.repository }}" `
+            --engine-rev "$env:ENGINE_REV" `
+            --upstream-engine-rev "5a2a6a42cce67f965cf540fcecf616faca624aa1"
 
   # ==========================================================================
   # PURE-ENGINE FUNCTIONAL VERIFICATION (ZERO CLI / ZERO EXTERNAL GATEWAY)
@@ -1111,6 +1226,18 @@ jobs:
             --upload-dir staged_artifacts \
             $EXTRA_FLAGS
 
+      - name: Publish to GitHub Release
+        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_github_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 shorebird/ci/loongbird/upload_artifacts.py \
+            --upload-dir staged_artifacts \
+            --upload-github-release \
+            --github-repo "${{ inputs.github_release_repo || github.repository }}" \
+            --engine-rev "$ENGINE_REV" \
+            --upstream-engine-rev "5a2a6a42cce67f965cf540fcecf616faca624aa1"
+
   linux-arm64-host-debug:
     if: ${{ !inputs.verify_only && inputs.build_host_debug && (inputs.platforms == 'all' || inputs.platforms == 'arm64' || inputs.platforms == 'linux-arm64') }}
     runs-on: ubuntu-24.04-arm
@@ -1228,6 +1355,18 @@ jobs:
           python3 shorebird/ci/loongbird/upload_artifacts.py \
             --upload-dir staged_artifacts \
             $EXTRA_FLAGS
+
+      - name: Publish to GitHub Release
+        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_github_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 shorebird/ci/loongbird/upload_artifacts.py \
+            --upload-dir staged_artifacts \
+            --upload-github-release \
+            --github-repo "${{ inputs.github_release_repo || github.repository }}" \
+            --engine-rev "$ENGINE_REV" \
+            --upstream-engine-rev "5a2a6a42cce67f965cf540fcecf616faca624aa1"
 
   # ==========================================================================
   # WINDOWS ARM64 SHARDS (Cross-compiled on windows-2022, matching upstream)
@@ -1409,6 +1548,19 @@ jobs:
           }
           python shorebird/ci/loongbird/upload_artifacts.py --upload-dir staged_artifacts @extra
 
+      - name: Publish to GitHub Release
+        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_github_release }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python shorebird/ci/loongbird/upload_artifacts.py `
+            --upload-dir staged_artifacts `
+            --upload-github-release `
+            --github-repo "${{ inputs.github_release_repo || github.repository }}" `
+            --engine-rev "$env:ENGINE_REV" `
+            --upstream-engine-rev "5a2a6a42cce67f965cf540fcecf616faca624aa1"
+
   windows-arm64-host-debug:
     if: ${{ !inputs.verify_only && inputs.build_host_debug && (inputs.platforms == 'all' || inputs.platforms == 'arm64' || inputs.platforms == 'windows-arm64') }}
     runs-on: windows-11-arm
@@ -1568,6 +1720,19 @@ jobs:
             $extra += "--allow-413-fallback"
           }
           python shorebird/ci/loongbird/upload_artifacts.py --upload-dir staged_artifacts @extra
+
+      - name: Publish to GitHub Release
+        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_github_release }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python shorebird/ci/loongbird/upload_artifacts.py `
+            --upload-dir staged_artifacts `
+            --upload-github-release `
+            --github-repo "${{ inputs.github_release_repo || github.repository }}" `
+            --engine-rev "$env:ENGINE_REV" `
+            --upstream-engine-rev "5a2a6a42cce67f965cf540fcecf616faca624aa1"
 
   # ==========================================================================
   # NATIVE ARM64 PURE-ENGINE FUNCTIONAL VERIFICATION
