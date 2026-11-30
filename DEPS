@@ -16,6 +16,13 @@ vars = {
   'skia_git': 'https://skia.googlesource.com',
   'llvm_git': 'https://llvm.googlesource.com',
   'skia_revision': 'e9ed4fc9f1544c58d8a9347c1fc9471d8dd7c465',
+  # Loongbird dart-sdk and updater forks (reconstructed Shorebird-compatible Dart 3.12.2).
+  "dart_sdk_revision": "05185b1e26d6ade3d610a1decbe03e6ccc19541b",
+  "dart_sdk_git": "https://github.com/CyJaySong/loongbird_dart_sdk.git",
+  "updater_git": "https://github.com/CyJaySong/loongbird_updater.git",
+  # Based on 9172015 (install-time signature check in every mode, no EngineCallbacks
+  # requirement for desktop shells) + Loongbird asset delta & OHOS support.
+  "updater_rev": "a5f948acd370c389cefab1cc2c3526a53b31784f",
 
   # WARNING: DO NOT EDIT canvaskit_cipd_instance MANUALLY
   # See `lib/web_ui/README.md` for how to roll CanvasKit to a new version.
@@ -284,7 +291,7 @@ deps = {
   'https://boringssl.googlesource.com/boringssl.git' + '@' + Var('dart_boringssl_rev'),
 
   'engine/src/flutter/third_party/dart':
-   Var('dart_git') + '/sdk.git' + '@' + Var('dart_revision'),
+   Var('dart_sdk_git') + '@' + Var('dart_sdk_revision'),
 
   # WARNING: Unused Dart dependencies in the list below till "WARNING:" marker are removed automatically - see create_updated_flutter_deps.py.
 
@@ -481,6 +488,9 @@ deps = {
   'engine/src/flutter/third_party/ocmock':
    Var('flutter_git') + '/third_party/ocmock' + '@' +  Var('ocmock_rev'),
 
+  'engine/src/flutter/third_party/updater':
+   Var('updater_git') + '@' + Var('updater_rev'),
+
   'engine/src/flutter/third_party/libjpeg-turbo/src':
    Var('flutter_git') + '/third_party/libjpeg-turbo' + '@' + '0fb821f3b2e570b2783a94ccd9a2fb1f4916ae9f',
 
@@ -630,7 +640,8 @@ deps = {
         'version': 'version:21'
        }
      ],
-     # Always download the JDK since java is required for running the formatter.
+     # Honor download_jdk so hosts without a CIPD OpenJDK package (e.g. linux-arm64) can sync cleanly.
+     'condition': 'download_jdk',
      'dep_type': 'cipd',
    },
 
