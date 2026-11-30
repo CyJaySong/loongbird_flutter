@@ -1,0 +1,681 @@
+name: Loongbird OHOS ARM64 Engine & Multi-Host Tools CI
+
+# Builds and verifies HarmonyOS / OpenHarmony (OHOS) ARM64 Loongbird artifacts
+# directly via `DEPS_ohos` (no manual third_party overlay loops):
+#   - Linux x64 (`ubuntu-22.04`): Full OHOS ARM64 Release Engine (`libflutter.so`
+#     with Rust `libupdater.a` for `aarch64-unknown-linux-ohos`), Linux host
+#     `gen_snapshot` + `analyze_snapshot`, `aot-tools.dill`, `patch`, and full
+#     3-stage pure-engine verification.
+#   - macOS ARM64 (`macos-15`) & macOS x64 (`macos-15-intel`): Native macOS host
+#     OHOS `gen_snapshot` + `analyze_snapshot`, `patch`, 2-pass DD + bidiff
+#     verification, plus automatic `lipo -create` Universal `darwin-x64.zip`.
+#   - Windows x64 (`windows-2022`): Native Windows host OHOS `gen_snapshot.exe` +
+#     `analyze_snapshot.exe`, `patch.exe`, and 2-pass DD + bidiff verification
+#     (zero OHOS NDK download required on Windows).
+
+permissions:
+  contents: read
+  actions: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      hosts:
+        description: 'OHOS host shards to build/verify (all, linux, macos, macos-arm64, macos-x64, windows)'
+        type: choice
+        default: all
+        options:
+          - all
+          - linux
+          - macos
+          - macos-arm64
+          - macos-x64
+          - windows
+      ohos_sdk_url:
+        description: 'OpenHarmony 6.0-Release Linux/Windows SDK tarball URL'
+        type: string
+        default: 'https://repo.huaweicloud.com/openharmony/os/6.0-Release/ohos-sdk-windows_linux-public.tar.gz'
+      ohos_mac_arm64_sdk_url:
+        description: 'OpenHarmony 6.0-Release macOS ARM64 SDK tarball URL'
+        type: string
+        default: 'https://repo.huaweicloud.com/openharmony/os/6.0-Release/L2-SDK-MAC-M1-PUBLIC.tar.gz'
+      ohos_mac_x64_sdk_url:
+        description: 'OpenHarmony 6.0-Release macOS x64 SDK tarball URL'
+        type: string
+        default: 'https://repo.huaweicloud.com/openharmony/os/6.0-Release/ohos-sdk-mac-public.tar.gz'
+      run_verify:
+        description: 'Run pure-engine OHOS ARM64 verification (ABI + 2-pass DD link + patch bidiff)'
+        type: boolean
+        default: true
+
+concurrency:
+  group: loongbird-ohos-ci-${{ github.ref }}-${{ inputs.hosts }}
+  cancel-in-progress: false
+
+jobs:
+  # ==========================================================================
+  # Linux x64 — Full OHOS ARM64 Engine (libflutter.so) + Linux Host Tools
+  # ==========================================================================
+  ohos-linux-x64:
+    if: ${{ inputs.hosts == 'all' || inputs.hosts == 'linux' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    name: '🔴 OHOS ARM64 Engine & Linux x64 Host Tools (DEPS_ohos)'
+    steps:
+      - name: Checkout loongbird_flutter (OHOS branch)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Resolve ENGINE_REV
+        run: |
+          ENGINE_REV="$(tr -d '[:space:]' < bin/internal/engine.version)"
+          echo "ENGINE_REV=$ENGINE_REV" >> "$GITHUB_ENV"
+          echo "ENGINE_REV=$ENGINE_REV"
+
+      - name: Free runner disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Install Linux build dependencies & Rust OHOS target
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build zip unzip curl python3-pip binutils llvm
+          rustup target add aarch64-unknown-linux-ohos
+
+      - name: Download & extract OpenHarmony 6.0-Release Linux Native NDK
+        run: |
+          mkdir -p "$HOME/ohos_sdk"
+          curl -fSL --retry 3 "${{ inputs.ohos_sdk_url }}" -o "$HOME/ohos_sdk/sdk.tar.gz"
+          tar -xzf "$HOME/ohos_sdk/sdk.tar.gz" -C "$HOME/ohos_sdk" --wildcards '*native-linux-x64-*.zip'
+          rm -f "$HOME/ohos_sdk/sdk.tar.gz"
+          NATIVE_ZIP=$(find "$HOME/ohos_sdk" -name 'native-linux-x64-*.zip' | head -n 1)
+          test -f "$NATIVE_ZIP"
+          mkdir -p "$HOME/ohos_sdk/native_extract"
+          unzip -q "$NATIVE_ZIP" -d "$HOME/ohos_sdk/native_extract"
+          rm -f "$NATIVE_ZIP"
+          OHOS_NDK_HOME=$(find "$HOME/ohos_sdk/native_extract" -maxdepth 3 -type d -name 'native' | head -n 1)
+          test -x "$OHOS_NDK_HOME/llvm/bin/clang"
+          test -d "$OHOS_NDK_HOME/sysroot"
+          echo "OHOS_NDK_HOME=$OHOS_NDK_HOME" >> "$GITHUB_ENV"
+          echo "OHOS_NDK_HOME=$OHOS_NDK_HOME"
+
+      - name: Configure git auth & depot_tools
+        env:
+          LOONGBIRD_GITHUB_TOKEN: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
+        run: |
+          if [ -n "$LOONGBIRD_GITHUB_TOKEN" ]; then
+            git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/cyjaysong/loongbird_dart_sdk".insteadOf "https://github.com/cyjaysong/loongbird_dart_sdk"
+            git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/CyJaySong/loongbird_dart_sdk".insteadOf "https://github.com/CyJaySong/loongbird_dart_sdk"
+          fi
+          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$HOME/depot_tools"
+          echo "$HOME/depot_tools" >> "$GITHUB_PATH"
+
+      - name: gclient sync via DEPS_ohos
+        run: |
+          cat > .gclient <<'EOF'
+          solutions = [
+            {
+              "name": ".",
+              "url": "https://github.com/cyjaysong/loongbird_flutter.git",
+              "deps_file": "DEPS_ohos",
+              "managed": False,
+              "custom_vars": {
+                "download_android_deps": False,
+                "download_fuchsia_deps": False,
+                "download_emsdk": False,
+                "download_esbuild": False,
+                "download_jdk": False,
+                "download_dart_sdk": True,
+                "setup_githooks": False,
+              },
+            },
+          ]
+          EOF
+          gclient sync --no-history --shallow --delete_unversioned_trees
+
+      - name: Build OHOS ARM64 engine, gen_snapshot, analyze_snapshot, aot-tools.dill & patch CLI
+        run: |
+          echo "Building OHOS ARM64 for ENGINE_REV=$ENGINE_REV"
+
+          cargo build --release --manifest-path engine/src/flutter/third_party/updater/patch/Cargo.toml
+
+          python3 shorebird/ci/loongbird/run_gn.py -- \
+            --ohos \
+            --ohos-cpu=arm64 \
+            --runtime-mode=release \
+            --target-sysroot "$OHOS_NDK_HOME/sysroot" \
+            --target-toolchain "$OHOS_NDK_HOME/llvm" \
+            --target-triple arm64-linux-ohos \
+            --embedder-for-target \
+            --disable-desktop-embeddings \
+            --no-build-embedder-examples \
+            --ohos-api-int 13 \
+            --unuse-bisheng
+
+          ninja -C engine/src/out/ohos_release_arm64 \
+            flutter/shell/platform/ohos:flutter_shell_native \
+            flutter/shell/platform/ohos:gen_snapshot \
+            flutter/shell/platform/ohos:analyze_snapshot \
+            flutter/third_party/dart/runtime/vm:vm_platform_product
+
+          DART_BIN="$GITHUB_WORKSPACE/engine/src/flutter/prebuilts/linux-x64/dart-sdk/bin/dart"
+          (
+            cd engine/src/flutter/third_party/dart/pkg/aot_tools
+            "$DART_BIN" pub get --no-precompile
+            "$DART_BIN" compile kernel bin/aot_tools.dart \
+              -o "$GITHUB_WORKSPACE/engine/src/out/ohos_release_arm64/aot-tools.dill"
+          )
+
+      - name: Stage OHOS ARM64 & Linux x64 host artifacts
+        run: |
+          mkdir -p staged_tmp/linux_tools
+          unzip -q engine/src/out/ohos_release_arm64/zip_archives/ohos-arm64-release/linux-x64.zip -d staged_tmp/linux_tools
+          unzip -q engine/src/out/ohos_release_arm64/zip_archives/ohos-arm64-release/analyze-snapshot-linux-x64.zip -d staged_tmp/linux_tools
+          chmod +x staged_tmp/linux_tools/gen_snapshot staged_tmp/linux_tools/analyze_snapshot
+          (cd staged_tmp/linux_tools && zip -q ../linux-x64.zip gen_snapshot analyze_snapshot)
+
+          python3 shorebird/ci/loongbird/upload_artifacts.py \
+            --zip-file "engine/src/out/ohos_release_arm64/libflutter.so=staged_tmp/ohos-arm64-release-libflutter.zip:libflutter.so" \
+            --zip-file "engine/src/flutter/third_party/updater/target/release/patch=staged_tmp/patch-linux-x64.zip:patch" \
+            --stage-dir staged_artifacts \
+            --map "staged_tmp/ohos-arm64-release-libflutter.zip=flutter_infra_release/flutter/${ENGINE_REV}/ohos-arm64-release/ohos-arm64-release-libflutter.zip" \
+            --map "staged_tmp/linux-x64.zip=flutter_infra_release/flutter/${ENGINE_REV}/ohos-arm64-release/linux-x64.zip" \
+            --map "engine/src/out/ohos_release_arm64/aot-tools.dill=shorebird/${ENGINE_REV}/aot-tools.dill" \
+            --map "staged_tmp/patch-linux-x64.zip=shorebird/${ENGINE_REV}/patch-linux-x64.zip"
+
+      - name: Upload GitHub Actions artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: loongbird-ohos-arm64-release-linux-x64-${{ env.ENGINE_REV }}
+          path: staged_artifacts
+          retention-days: 14
+
+      - name: Run 3-stage OHOS ARM64 pure-engine verification
+        if: ${{ inputs.run_verify }}
+        run: |
+          python3 shorebird/ci/loongbird/verify_ohos_engine.py \
+            --artifacts-dir staged_artifacts \
+            --engine-rev "$ENGINE_REV" \
+            --host-os linux \
+            --host-arch x64 \
+            --dart-sdk "$PWD/engine/src/flutter/prebuilts/linux-x64/dart-sdk" \
+            --platform-dill "$PWD/engine/src/out/ohos_release_arm64/vm_platform_product.dill"
+
+  # ==========================================================================
+  # macOS ARM64 — Native OHOS Host Tools (gen_snapshot + analyze_snapshot + patch)
+  # ==========================================================================
+  ohos-macos-arm64-tools:
+    if: ${{ inputs.hosts == 'all' || inputs.hosts == 'macos' || inputs.hosts == 'macos-arm64' }}
+    runs-on: macos-15
+    timeout-minutes: 150
+    name: '🍎 OHOS macOS ARM64 Host Tools (gen_snapshot + analyze_snapshot + patch)'
+    steps:
+      - name: Checkout loongbird_flutter (OHOS branch)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Resolve ENGINE_REV & install build tools
+        run: |
+          ENGINE_REV="$(tr -d '[:space:]' < bin/internal/engine.version)"
+          echo "ENGINE_REV=$ENGINE_REV" >> "$GITHUB_ENV"
+          rustup target add aarch64-apple-darwin
+          brew install ninja || true
+
+      - name: Download & extract OpenHarmony 6.0-Release macOS ARM64 Native NDK
+        run: |
+          mkdir -p "$HOME/ohos_sdk"
+          curl -fSL --retry 3 "${{ inputs.ohos_mac_arm64_sdk_url }}" -o "$HOME/ohos_sdk/sdk.tar.gz"
+          tar -xzf "$HOME/ohos_sdk/sdk.tar.gz" -C "$HOME/ohos_sdk" '*native*.zip'
+          rm -f "$HOME/ohos_sdk/sdk.tar.gz"
+          NATIVE_ZIP=$(find "$HOME/ohos_sdk" -name '*native*.zip' | head -n 1)
+          test -f "$NATIVE_ZIP"
+          mkdir -p "$HOME/ohos_sdk/native_extract"
+          unzip -q "$NATIVE_ZIP" -d "$HOME/ohos_sdk/native_extract"
+          rm -f "$NATIVE_ZIP"
+          OHOS_NDK_HOME=$(find "$HOME/ohos_sdk/native_extract" -maxdepth 3 -type d -name 'native' | head -n 1)
+          test -x "$OHOS_NDK_HOME/llvm/bin/clang"
+          test -d "$OHOS_NDK_HOME/sysroot"
+          echo "OHOS_NDK_HOME=$OHOS_NDK_HOME" >> "$GITHUB_ENV"
+          echo "OHOS_NDK_HOME=$OHOS_NDK_HOME"
+
+      - name: Configure git auth & depot_tools
+        env:
+          LOONGBIRD_GITHUB_TOKEN: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
+        run: |
+          if [ -n "$LOONGBIRD_GITHUB_TOKEN" ]; then
+            git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/cyjaysong/loongbird_dart_sdk".insteadOf "https://github.com/cyjaysong/loongbird_dart_sdk"
+            git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/CyJaySong/loongbird_dart_sdk".insteadOf "https://github.com/CyJaySong/loongbird_dart_sdk"
+          fi
+          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$HOME/depot_tools"
+          echo "$HOME/depot_tools" >> "$GITHUB_PATH"
+
+      - name: gclient sync via DEPS_ohos
+        run: |
+          cat > .gclient <<'EOF'
+          solutions = [
+            {
+              "name": ".",
+              "url": "https://github.com/cyjaysong/loongbird_flutter.git",
+              "deps_file": "DEPS_ohos",
+              "managed": False,
+              "custom_vars": {
+                "download_android_deps": False,
+                "download_fuchsia_deps": False,
+                "download_emsdk": False,
+                "download_esbuild": False,
+                "download_jdk": False,
+                "download_dart_sdk": True,
+                "setup_githooks": False,
+              },
+            },
+          ]
+          EOF
+          gclient sync --no-history --shallow --delete_unversioned_trees
+
+      - name: Build macOS ARM64 OHOS gen_snapshot, analyze_snapshot, aot-tools.dill & patch
+        run: |
+          cargo build --release --target aarch64-apple-darwin \
+            --manifest-path engine/src/flutter/third_party/updater/patch/Cargo.toml
+
+          python3 shorebird/ci/loongbird/run_gn.py -- \
+            --ohos \
+            --ohos-cpu=arm64 \
+            --runtime-mode=release \
+            --target-sysroot "$OHOS_NDK_HOME/sysroot" \
+            --target-toolchain "$OHOS_NDK_HOME/llvm" \
+            --target-triple arm64-linux-ohos \
+            --embedder-for-target \
+            --disable-desktop-embeddings \
+            --no-build-embedder-examples \
+            --ohos-api-int 13 \
+            --unuse-bisheng
+
+          ninja -C engine/src/out/ohos_release_arm64 \
+            flutter/shell/platform/ohos:gen_snapshot \
+            flutter/shell/platform/ohos:analyze_snapshot \
+            flutter/third_party/dart/runtime/vm:vm_platform_product
+
+          DART_BIN="$GITHUB_WORKSPACE/engine/src/flutter/prebuilts/macos-arm64/dart-sdk/bin/dart"
+          (
+            cd engine/src/flutter/third_party/dart/pkg/aot_tools
+            "$DART_BIN" pub get --no-precompile
+            "$DART_BIN" compile kernel bin/aot_tools.dart \
+              -o "$GITHUB_WORKSPACE/engine/src/out/ohos_release_arm64/aot-tools.dill"
+          )
+
+      - name: Stage macOS ARM64 OHOS host artifacts
+        run: |
+          mkdir -p staged_tmp/mac_tools
+          unzip -q engine/src/out/ohos_release_arm64/zip_archives/ohos-arm64-release/darwin-x64.zip -d staged_tmp/mac_tools
+          unzip -q engine/src/out/ohos_release_arm64/zip_archives/ohos-arm64-release/analyze-snapshot-darwin-x64.zip -d staged_tmp/mac_tools
+          chmod +x staged_tmp/mac_tools/gen_snapshot staged_tmp/mac_tools/analyze_snapshot
+          lipo -archs staged_tmp/mac_tools/gen_snapshot
+          lipo -archs staged_tmp/mac_tools/analyze_snapshot
+          (cd staged_tmp/mac_tools && zip -q ../darwin-arm64.zip gen_snapshot analyze_snapshot)
+
+          python3 shorebird/ci/loongbird/upload_artifacts.py \
+            --zip-file "engine/src/flutter/third_party/updater/target/aarch64-apple-darwin/release/patch=staged_tmp/patch-darwin-arm64.zip:patch" \
+            --stage-dir staged_artifacts \
+            --map "staged_tmp/darwin-arm64.zip=flutter_infra_release/flutter/${ENGINE_REV}/ohos-arm64-release/darwin-arm64.zip" \
+            --map "engine/src/out/ohos_release_arm64/aot-tools.dill=shorebird/${ENGINE_REV}/aot-tools.dill" \
+            --map "staged_tmp/patch-darwin-arm64.zip=shorebird/${ENGINE_REV}/patch-darwin-arm64.zip"
+
+      - name: Upload GitHub Actions artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: loongbird-ohos-arm64-tools-darwin-arm64-${{ env.ENGINE_REV }}
+          path: staged_artifacts
+          retention-days: 14
+
+      - name: Verify macOS ARM64 OHOS 2-pass DD linking & patch bidiff
+        if: ${{ inputs.run_verify }}
+        run: |
+          python3 shorebird/ci/loongbird/verify_ohos_engine.py \
+            --artifacts-dir staged_artifacts \
+            --engine-rev "$ENGINE_REV" \
+            --host-os darwin \
+            --host-arch arm64 \
+            --host-tools-only \
+            --dart-sdk "$PWD/engine/src/flutter/prebuilts/macos-arm64/dart-sdk" \
+            --platform-dill "$PWD/engine/src/out/ohos_release_arm64/vm_platform_product.dill"
+
+  # ==========================================================================
+  # macOS x64 — Native OHOS Host Tools (gen_snapshot + analyze_snapshot + patch)
+  # ==========================================================================
+  ohos-macos-x64-tools:
+    if: ${{ inputs.hosts == 'all' || inputs.hosts == 'macos' || inputs.hosts == 'macos-x64' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 150
+    name: '🍏 OHOS macOS x64 Host Tools (gen_snapshot + analyze_snapshot + patch)'
+    steps:
+      - name: Checkout loongbird_flutter (OHOS branch)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Resolve ENGINE_REV & install build tools
+        run: |
+          ENGINE_REV="$(tr -d '[:space:]' < bin/internal/engine.version)"
+          echo "ENGINE_REV=$ENGINE_REV" >> "$GITHUB_ENV"
+          rustup target add x86_64-apple-darwin
+          brew install ninja || true
+
+      - name: Download & extract OpenHarmony 6.0-Release macOS x64 Native NDK
+        run: |
+          mkdir -p "$HOME/ohos_sdk"
+          curl -fSL --retry 3 "${{ inputs.ohos_mac_x64_sdk_url }}" -o "$HOME/ohos_sdk/sdk.tar.gz"
+          tar -xzf "$HOME/ohos_sdk/sdk.tar.gz" -C "$HOME/ohos_sdk" '*native*.zip'
+          rm -f "$HOME/ohos_sdk/sdk.tar.gz"
+          NATIVE_ZIP=$(find "$HOME/ohos_sdk" -name '*native*.zip' | head -n 1)
+          test -f "$NATIVE_ZIP"
+          mkdir -p "$HOME/ohos_sdk/native_extract"
+          unzip -q "$NATIVE_ZIP" -d "$HOME/ohos_sdk/native_extract"
+          rm -f "$NATIVE_ZIP"
+          OHOS_NDK_HOME=$(find "$HOME/ohos_sdk/native_extract" -maxdepth 3 -type d -name 'native' | head -n 1)
+          test -x "$OHOS_NDK_HOME/llvm/bin/clang"
+          test -d "$OHOS_NDK_HOME/sysroot"
+          echo "OHOS_NDK_HOME=$OHOS_NDK_HOME" >> "$GITHUB_ENV"
+          echo "OHOS_NDK_HOME=$OHOS_NDK_HOME"
+
+      - name: Configure git auth & depot_tools
+        env:
+          LOONGBIRD_GITHUB_TOKEN: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
+        run: |
+          if [ -n "$LOONGBIRD_GITHUB_TOKEN" ]; then
+            git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/cyjaysong/loongbird_dart_sdk".insteadOf "https://github.com/cyjaysong/loongbird_dart_sdk"
+            git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/CyJaySong/loongbird_dart_sdk".insteadOf "https://github.com/CyJaySong/loongbird_dart_sdk"
+          fi
+          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$HOME/depot_tools"
+          echo "$HOME/depot_tools" >> "$GITHUB_PATH"
+
+      - name: gclient sync via DEPS_ohos
+        run: |
+          cat > .gclient <<'EOF'
+          solutions = [
+            {
+              "name": ".",
+              "url": "https://github.com/cyjaysong/loongbird_flutter.git",
+              "deps_file": "DEPS_ohos",
+              "managed": False,
+              "custom_vars": {
+                "download_android_deps": False,
+                "download_fuchsia_deps": False,
+                "download_emsdk": False,
+                "download_esbuild": False,
+                "download_jdk": False,
+                "download_dart_sdk": True,
+                "setup_githooks": False,
+              },
+            },
+          ]
+          EOF
+          gclient sync --no-history --shallow --delete_unversioned_trees
+
+      - name: Build macOS x64 OHOS gen_snapshot, analyze_snapshot, aot-tools.dill & patch
+        run: |
+          cargo build --release --target x86_64-apple-darwin \
+            --manifest-path engine/src/flutter/third_party/updater/patch/Cargo.toml
+
+          python3 shorebird/ci/loongbird/run_gn.py -- \
+            --ohos \
+            --ohos-cpu=arm64 \
+            --runtime-mode=release \
+            --target-sysroot "$OHOS_NDK_HOME/sysroot" \
+            --target-toolchain "$OHOS_NDK_HOME/llvm" \
+            --target-triple arm64-linux-ohos \
+            --embedder-for-target \
+            --disable-desktop-embeddings \
+            --no-build-embedder-examples \
+            --ohos-api-int 13 \
+            --unuse-bisheng
+
+          ninja -C engine/src/out/ohos_release_arm64 \
+            flutter/shell/platform/ohos:gen_snapshot \
+            flutter/shell/platform/ohos:analyze_snapshot \
+            flutter/third_party/dart/runtime/vm:vm_platform_product
+
+          DART_BIN="$GITHUB_WORKSPACE/engine/src/flutter/prebuilts/macos-x64/dart-sdk/bin/dart"
+          (
+            cd engine/src/flutter/third_party/dart/pkg/aot_tools
+            "$DART_BIN" pub get --no-precompile
+            "$DART_BIN" compile kernel bin/aot_tools.dart \
+              -o "$GITHUB_WORKSPACE/engine/src/out/ohos_release_arm64/aot-tools.dill"
+          )
+
+      - name: Stage macOS x64 OHOS host artifacts
+        run: |
+          mkdir -p staged_tmp/mac_tools
+          unzip -q engine/src/out/ohos_release_arm64/zip_archives/ohos-arm64-release/darwin-x64.zip -d staged_tmp/mac_tools
+          unzip -q engine/src/out/ohos_release_arm64/zip_archives/ohos-arm64-release/analyze-snapshot-darwin-x64.zip -d staged_tmp/mac_tools
+          chmod +x staged_tmp/mac_tools/gen_snapshot staged_tmp/mac_tools/analyze_snapshot
+          lipo -archs staged_tmp/mac_tools/gen_snapshot
+          lipo -archs staged_tmp/mac_tools/analyze_snapshot
+          (cd staged_tmp/mac_tools && zip -q ../darwin-x64.zip gen_snapshot analyze_snapshot)
+
+          python3 shorebird/ci/loongbird/upload_artifacts.py \
+            --zip-file "engine/src/flutter/third_party/updater/target/x86_64-apple-darwin/release/patch=staged_tmp/patch-darwin-x64.zip:patch" \
+            --stage-dir staged_artifacts \
+            --map "staged_tmp/darwin-x64.zip=flutter_infra_release/flutter/${ENGINE_REV}/ohos-arm64-release/darwin-x64.zip" \
+            --map "engine/src/out/ohos_release_arm64/aot-tools.dill=shorebird/${ENGINE_REV}/aot-tools.dill" \
+            --map "staged_tmp/patch-darwin-x64.zip=shorebird/${ENGINE_REV}/patch-darwin-x64.zip"
+
+      - name: Upload GitHub Actions artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: loongbird-ohos-arm64-tools-darwin-x64-${{ env.ENGINE_REV }}
+          path: staged_artifacts
+          retention-days: 14
+
+      - name: Verify macOS x64 OHOS 2-pass DD linking & patch bidiff
+        if: ${{ inputs.run_verify }}
+        run: |
+          python3 shorebird/ci/loongbird/verify_ohos_engine.py \
+            --artifacts-dir staged_artifacts \
+            --engine-rev "$ENGINE_REV" \
+            --host-os darwin \
+            --host-arch x64 \
+            --host-tools-only \
+            --dart-sdk "$PWD/engine/src/flutter/prebuilts/macos-x64/dart-sdk" \
+            --platform-dill "$PWD/engine/src/out/ohos_release_arm64/vm_platform_product.dill"
+
+  # ==========================================================================
+  # macOS Universal — Lipo arm64 + x86_64 into ohos-arm64-release/darwin-x64.zip
+  # ==========================================================================
+  ohos-macos-universal:
+    if: >-
+      ${{
+        (inputs.hosts == 'all' || inputs.hosts == 'macos') &&
+        needs.ohos-macos-arm64-tools.result == 'success' &&
+        needs.ohos-macos-x64-tools.result == 'success'
+      }}
+    needs:
+      - ohos-macos-arm64-tools
+      - ohos-macos-x64-tools
+    runs-on: macos-15
+    timeout-minutes: 15
+    name: '🧬 OHOS macOS Universal Bundle (arm64 + x86_64 darwin-x64.zip)'
+    steps:
+      - name: Checkout loongbird_flutter (OHOS branch)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Resolve ENGINE_REV
+        run: |
+          ENGINE_REV="$(tr -d '[:space:]' < bin/internal/engine.version)"
+          echo "ENGINE_REV=$ENGINE_REV" >> "$GITHUB_ENV"
+
+      - name: Download macOS ARM64 & x64 OHOS tool artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: loongbird-ohos-arm64-tools-darwin-*-${{ env.ENGINE_REV }}
+          path: downloaded_mac
+
+      - name: Create Universal macOS binaries (lipo arm64 + x86_64)
+        run: |
+          ARM_ZIP="downloaded_mac/loongbird-ohos-arm64-tools-darwin-arm64-${ENGINE_REV}/flutter_infra_release/flutter/${ENGINE_REV}/ohos-arm64-release/darwin-arm64.zip"
+          X64_ZIP="downloaded_mac/loongbird-ohos-arm64-tools-darwin-x64-${ENGINE_REV}/flutter_infra_release/flutter/${ENGINE_REV}/ohos-arm64-release/darwin-x64.zip"
+          mkdir -p work/arm64 work/x64 work/universal
+          unzip -q "$ARM_ZIP" -d work/arm64
+          unzip -q "$X64_ZIP" -d work/x64
+          for bin in gen_snapshot analyze_snapshot; do
+            lipo -create "work/arm64/${bin}" "work/x64/${bin}" -output "work/universal/${bin}"
+            chmod +x "work/universal/${bin}"
+            ARCHS="$(lipo -archs "work/universal/${bin}")"
+            echo "Universal ${bin} archs: ${ARCHS}"
+            echo "$ARCHS" | grep -q "arm64"
+            echo "$ARCHS" | grep -q "x86_64"
+          done
+          (cd work/universal && zip -q ../darwin-x64.zip gen_snapshot analyze_snapshot)
+          mkdir -p "staged_universal/flutter_infra_release/flutter/${ENGINE_REV}/ohos-arm64-release"
+          cp work/darwin-x64.zip "staged_universal/flutter_infra_release/flutter/${ENGINE_REV}/ohos-arm64-release/darwin-x64.zip"
+
+      - name: Upload Universal macOS OHOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: loongbird-ohos-arm64-tools-darwin-universal-${{ env.ENGINE_REV }}
+          path: staged_universal
+          retention-days: 14
+
+  # ==========================================================================
+  # Windows x64 — Native OHOS Host Tools (gen_snapshot.exe + analyze_snapshot.exe + patch.exe)
+  # ==========================================================================
+  ohos-windows-x64-tools:
+    if: ${{ inputs.hosts == 'all' || inputs.hosts == 'windows' }}
+    runs-on: windows-2022
+    timeout-minutes: 180
+    name: '🪟 OHOS Windows x64 Host Tools (gen_snapshot.exe + analyze_snapshot.exe + patch.exe)'
+    env:
+      DEPOT_TOOLS_WIN_TOOLCHAIN: '0'
+      GYP_MSVS_VERSION: '2022'
+    steps:
+      - name: Enable git longpaths
+        shell: pwsh
+        run: |
+          git config --system core.longpaths true
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+
+      - name: Checkout loongbird_flutter (OHOS branch)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Resolve ENGINE_REV
+        shell: pwsh
+        run: |
+          $engineRev = (Get-Content -Raw bin/internal/engine.version).Trim()
+          "ENGINE_REV=$engineRev" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "ENGINE_REV=$engineRev"
+
+      - name: Configure git auth & depot_tools
+        shell: pwsh
+        env:
+          LOONGBIRD_GITHUB_TOKEN: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
+        run: |
+          if ($env:LOONGBIRD_GITHUB_TOKEN) {
+            git config --global "url.https://x-access-token:$($env:LOONGBIRD_GITHUB_TOKEN)@github.com/cyjaysong/loongbird_dart_sdk.insteadOf" "https://github.com/cyjaysong/loongbird_dart_sdk"
+            git config --global "url.https://x-access-token:$($env:LOONGBIRD_GITHUB_TOKEN)@github.com/CyJaySong/loongbird_dart_sdk.insteadOf" "https://github.com/CyJaySong/loongbird_dart_sdk"
+          }
+          $depot = Join-Path $env:RUNNER_TEMP "depot_tools"
+          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git $depot
+          $depot | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: gclient sync via DEPS_ohos
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          @'
+          solutions = [
+            {
+              "name": ".",
+              "url": "https://github.com/cyjaysong/loongbird_flutter.git",
+              "deps_file": "DEPS_ohos",
+              "managed": False,
+              "custom_vars": {
+                "download_android_deps": False,
+                "download_fuchsia_deps": False,
+                "download_emsdk": False,
+                "download_esbuild": False,
+                "download_jdk": False,
+                "download_dart_sdk": True,
+                "setup_githooks": False,
+              },
+            },
+          ]
+          '@ | Set-Content -Path .gclient -Encoding ascii
+          gclient.bat sync --no-history --shallow --delete_unversioned_trees
+
+      - name: Build Windows x64 OHOS gen_snapshot.exe, analyze_snapshot.exe, aot-tools.dill & patch.exe
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --release --manifest-path engine/src/flutter/third_party/updater/patch/Cargo.toml
+
+          python shorebird/ci/loongbird/run_gn.py -- `
+            --ohos `
+            --ohos-cpu=arm64 `
+            --runtime-mode=release `
+            --embedder-for-target `
+            --disable-desktop-embeddings `
+            --no-build-embedder-examples `
+            --unuse-bisheng
+
+          ninja -C engine/src/out/ohos_release_arm64 `
+            flutter/build/archives:archive_win_gen_snapshot `
+            flutter/third_party/dart/runtime/vm:vm_platform_product
+
+          $dartBin = Join-Path $env:GITHUB_WORKSPACE "engine/src/flutter/prebuilts/windows-x64/dart-sdk/bin/dart.exe"
+          $outDill = Join-Path $env:GITHUB_WORKSPACE "engine/src/out/ohos_release_arm64/aot-tools.dill"
+          Push-Location engine/src/flutter/third_party/dart/pkg/aot_tools
+          try {
+            & $dartBin pub get --no-precompile
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $dartBin compile kernel bin/aot_tools.dart -o $outDill
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Stage Windows x64 OHOS host artifacts
+        shell: pwsh
+        run: |
+          python shorebird/ci/loongbird/upload_artifacts.py `
+            --zip-file "engine/src/flutter/third_party/updater/target/release/patch.exe=staged_tmp/patch-windows-x64.zip:patch.exe" `
+            --stage-dir staged_artifacts `
+            --map "engine/src/out/ohos_release_arm64/zip_archives/ohos-arm64-release/windows-x64.zip=flutter_infra_release/flutter/$env:ENGINE_REV/ohos-arm64-release/windows-x64.zip" `
+            --map "engine/src/out/ohos_release_arm64/aot-tools.dill=shorebird/$env:ENGINE_REV/aot-tools.dill" `
+            --map "staged_tmp/patch-windows-x64.zip=shorebird/$env:ENGINE_REV/patch-windows-x64.zip"
+
+      - name: Upload GitHub Actions artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: loongbird-ohos-arm64-tools-windows-x64-${{ env.ENGINE_REV }}
+          path: staged_artifacts
+          retention-days: 14
+
+      - name: Verify Windows x64 OHOS 2-pass DD linking & patch.exe bidiff
+        if: ${{ inputs.run_verify }}
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8:replace'
+        run: |
+          python shorebird/ci/loongbird/verify_ohos_engine.py `
+            --artifacts-dir staged_artifacts `
+            --engine-rev "$env:ENGINE_REV" `
+            --host-os windows `
+            --host-arch x64 `
+            --host-tools-only `
+            --dart-sdk "$PWD/engine/src/flutter/prebuilts/windows-x64/dart-sdk" `
+            --platform-dill "$PWD/engine/src/out/ohos_release_arm64/vm_platform_product.dill"
