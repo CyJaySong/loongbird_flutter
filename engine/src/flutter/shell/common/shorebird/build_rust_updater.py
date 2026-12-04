@@ -39,6 +39,14 @@ def main():
       help='macOS deployment target (e.g. 10.15); required for *-apple-darwin targets',
   )
   parser.add_argument(
+      '--linux-clang-dir',
+      help="Directory holding the engine's clang for Linux builds",
+  )
+  parser.add_argument(
+      '--linux-sysroot',
+      help='Sysroot of the Linux target; given with --linux-clang-dir',
+  )
+  parser.add_argument(
       '--ohos-toolchain',
       help='Path to the OHOS LLVM toolchain directory (containing bin/aarch64-unknown-linux-ohos-clang)',
   )
@@ -49,7 +57,6 @@ def main():
   is_android = 'android' in args.rust_target
   is_apple_ios = 'apple-ios' in args.rust_target
   is_apple_darwin = 'apple-darwin' in args.rust_target
-  is_msvc = 'pc-windows-msvc' in args.rust_target
   is_ohos = 'ohos' in args.rust_target
 
   if is_android:
@@ -84,8 +91,8 @@ def main():
       return 1
     env['MACOSX_DEPLOYMENT_TARGET'] = args.mac_deployment_target
 
-  if is_msvc:
-    _configure_msvc_env(env, args.rust_target)
+  if args.linux_clang_dir:
+    _configure_linux_env(env, args.rust_target, args.linux_clang_dir, args.linux_sysroot)
 
   if is_ohos:
     _configure_ohos_env(env, args.rust_target, args.ohos_toolchain)
@@ -112,7 +119,15 @@ def main():
       'updater',
   ]
 
+  # Run cargo from the updater's library crate so it reads
+  # library/.cargo/config.toml (cargo looks for config from its cwd upward,
+  # not from --manifest-path). On Windows that config sets
+  # `-C target-feature=+crt-static`, matching the engine's static CRT (/MT);
+  # cargo also passes it to build scripts as CARGO_CFG_TARGET_FEATURE, so the
+  # cc crate compiles C deps with -MT automatically.
   cargo_cwd = os.path.abspath(os.path.join(args.manifest_dir, 'library'))
+  _ensure_rust_target(env, cargo_cwd, args.rust_target)
+
   print(f'Running (in {cargo_cwd}): {" ".join(cmd)}', flush=True)
   result = subprocess.run(cmd, env=env, cwd=cargo_cwd)
   if result.returncode != 0:
@@ -130,33 +145,69 @@ def main():
   return 0
 
 
-def _configure_msvc_env(env, rust_target):
-  """Force the cc crate to compile transitive C deps with the static CRT.
+def _ensure_rust_target(env, cargo_cwd, rust_target):
+  """Install the Rust target in the toolchain active for cargo_cwd if missing.
 
-  The engine's Windows build uses the static CRT (/MT). The updater's
-  .cargo/config.toml sets `-C target-feature=+crt-static` so the rlib is
-  compiled to expect static-CRT linkage. However, cargo populates
-  CARGO_CFG_TARGET_FEATURE from the rustc target spec's default features,
-  not from user rustflags, so +crt-static is invisible to build scripts.
-  The cc crate (used by transitive *-sys deps like zstd-sys to compile
-  their C sources) therefore falls back to /MD, producing .obj files
-  full of __imp_* references that the engine's /MT link cannot resolve
-  (e.g. __imp_clock, __imp__wassert, __imp_qsort_s).
-
-  On aarch64-pc-windows-msvc, ring@0.17 invokes the GNU-style `clang` driver
-  for its C/assembly sources, which rejects MSVC `/MT` in CFLAGS as a file
-  path (`clang: error: no such file or directory: '/MT'`). Use MSVC's `_CL_`
-  env var instead: `cl.exe` appends `_CL_` to the end of its command line
-  (so `/MT` overrides `/MD`), while `clang` ignores `_CL_` completely.
+  The updater workspace pins a toolchain in rust-toolchain.toml, which may differ
+  from the host's default toolchain where CI ran `rustup target add`. Running
+  rustup from cargo_cwd targets the exact toolchain cargo will use.
   """
-  if rust_target.startswith('aarch64-'):
-    existing = env.get('_CL_', '').strip()
-    env['_CL_'] = f'{existing} /MT'.strip() if existing else '/MT'
+  try:
+    installed = subprocess.check_output(
+        ['rustup', 'target', 'list', '--installed'],
+        env=env,
+        cwd=cargo_cwd,
+        text=True,
+    )
+  except FileNotFoundError:
+    return
+  except subprocess.CalledProcessError:
+    installed = ''
+
+  if rust_target in {line.strip() for line in installed.splitlines()}:
     return
 
-  triple_env = rust_target.replace('-', '_')
-  env[f'CFLAGS_{triple_env}'] = '/MT'
-  env[f'CXXFLAGS_{triple_env}'] = '/MT'
+  print(f'Installing Rust target {rust_target} for active toolchain...', flush=True)
+  result = subprocess.run(
+      ['rustup', 'target', 'add', rust_target],
+      env=env,
+      cwd=cargo_cwd,
+  )
+  if result.returncode != 0:
+    raise RuntimeError(
+        f'rustup target add {rust_target} failed with exit code {result.returncode}'
+    )
+
+
+def _configure_linux_env(env, rust_target, clang_dir, sysroot):
+  """Point cargo and the cc crate at the engine's clang and sysroot for Linux.
+
+  The C dependencies (compiled by the cc crate in build scripts, e.g. aws-lc-sys
+  and zstd-sys) must build against the engine's sysroot (Debian Bullseye, glibc
+  2.31) so objects linked into libflutter_linux_gtk.so never reference symbols
+  only present in newer host glibc (e.g. __isoc23_sscanf on Ubuntu 24.04).
+  All env vars are keyed on the target triple, so host build scripts stay on
+  the host compiler.
+  """
+  clang_dir = os.path.abspath(clang_dir)
+  flags = [f'--target={rust_target}']
+  if sysroot:
+    flags.append(f'--sysroot={os.path.abspath(sysroot)}')
+  triple = rust_target.replace('-', '_')
+  env[f'CC_{triple}'] = os.path.join(clang_dir, 'clang')
+  env[f'CXX_{triple}'] = os.path.join(clang_dir, 'clang++')
+  env[f'AR_{triple}'] = os.path.join(clang_dir, 'llvm-ar')
+  env[f'CFLAGS_{triple}'] = ' '.join(flags)
+  env[f'CXXFLAGS_{triple}'] = ' '.join(flags)
+  # Cargo ignores target rustflags whenever RUSTFLAGS is set, which would
+  # drop the link flags below.
+  env.pop('RUSTFLAGS', None)
+  env.pop('CARGO_ENCODED_RUSTFLAGS', None)
+  cargo_triple = triple.upper()
+  env[f'CARGO_TARGET_{cargo_triple}_LINKER'] = os.path.join(clang_dir, 'clang')
+  env[f'CARGO_TARGET_{cargo_triple}_RUSTFLAGS'] = ' '.join(
+      f'-C link-arg={flag}' for flag in flags + ['-fuse-ld=lld']
+  )
 
 
 def _configure_android_env(env, rust_target, ndk_path, api_level):
@@ -245,23 +296,6 @@ def _configure_ohos_env(env, rust_target, ohos_toolchain):
   env[f'AR_{triple_lower}'] = ar
   env[f'RANLIB_{triple_lower}'] = ranlib
   env[f'CARGO_TARGET_{triple_upper}_LINKER'] = clang
-
-  # If the active rustup toolchain lacks the OHOS std target (e.g. a pinned
-  # directory override), fall back to `stable` when `stable` has it installed.
-  try:
-    installed = subprocess.check_output(
-        ['rustup', 'target', 'list', '--installed'], env=env, text=True
-    )
-    if rust_target not in installed.splitlines():
-      stable_installed = subprocess.check_output(
-          ['rustup', 'target', 'list', '--toolchain', 'stable', '--installed'],
-          env=env,
-          text=True,
-      )
-      if rust_target in stable_installed.splitlines():
-        env['RUSTUP_TOOLCHAIN'] = 'stable'
-  except Exception:
-    pass
 
 
 if __name__ == '__main__':
