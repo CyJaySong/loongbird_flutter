@@ -20,7 +20,7 @@ vars = {
   'dart_sdk_revision': 'fb014ade4117c09c890567a4dbc9797734b5d882',
   'dart_sdk_git': 'https://github.com/CyJaySong/loongbird_dart_sdk.git',
   'updater_git': 'https://github.com/CyJaySong/loongbird_updater.git',
-  'updater_rev': 'a5f948acd370c389cefab1cc2c3526a53b31784f',
+  'updater_rev': '6ad6b6d9e945e3d4f122ba21d6e9f81eb7c6b605',
 
   # WARNING: DO NOT EDIT canvaskit_cipd_instance MANUALLY
   # See `lib/web_ui/README.md` for how to roll CanvasKit to a new version.

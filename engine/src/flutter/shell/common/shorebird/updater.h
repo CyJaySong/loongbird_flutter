@@ -84,7 +84,10 @@ class Updater {
   /// @param config Configuration containing release version, paths, and
   /// callbacks
   /// @return true if initialization succeeded
-  virtual bool Init(const AppConfig& config) = 0;
+  bool Init(const AppConfig& config);
+
+  /// Whether Init() has succeeded in this process.
+  static bool IsInitialized();
 
   /// Validate the next boot patch. If invalid, falls back to last good state.
   virtual void ValidateNextBootPatch() = 0;
@@ -92,6 +95,11 @@ class Updater {
   /// Get the path to the patch that will boot on next run.
   /// @return Path to patch, or empty string if no patch available
   virtual std::string NextBootPatchPath() = 0;
+
+  /// Get the directory containing the next boot patch's assets
+  /// (`patches/<N>/assets` containing `manifest.json` and `files/`),
+  /// or empty string if the next boot patch has no asset overlay.
+  virtual std::string NextBootPatchAssetsDir() = 0;
 
   // Boot lifecycle methods — guarded to run at most once per process.
   // Callers may call these freely; subsequent calls after the first are
@@ -119,6 +127,7 @@ class Updater {
   Updater() = default;
 
   // Subclass hooks — called by the public guarded methods above.
+  virtual bool DoInit(const AppConfig& config) = 0;
   virtual void DoReportLaunchStart() = 0;
   virtual void DoReportLaunchSuccess() = 0;
   virtual void DoReportLaunchFailure() = 0;
@@ -130,6 +139,7 @@ class Updater {
   // Once-per-process guards for launch lifecycle.
   static std::atomic<bool> launch_started_;
   static std::atomic<bool> launch_completed_;
+  static std::atomic<bool> initialized_;
 };
 
 /// No-op implementation for unsupported platforms.
@@ -139,9 +149,10 @@ class NoOpUpdater : public Updater {
   NoOpUpdater() = default;
   ~NoOpUpdater() override = default;
 
-  bool Init(const AppConfig& config) override { return true; }
+  bool DoInit(const AppConfig& config) override { return true; }
   void ValidateNextBootPatch() override {}
   std::string NextBootPatchPath() override { return ""; }
+  std::string NextBootPatchAssetsDir() override { return ""; }
   void DoReportLaunchStart() override {}
   void DoReportLaunchSuccess() override {}
   void DoReportLaunchFailure() override {}
@@ -157,9 +168,10 @@ class RealUpdater : public Updater {
   RealUpdater() = default;
   ~RealUpdater() override = default;
 
-  bool Init(const AppConfig& config) override;
+  bool DoInit(const AppConfig& config) override;
   void ValidateNextBootPatch() override;
   std::string NextBootPatchPath() override;
+  std::string NextBootPatchAssetsDir() override;
   void DoReportLaunchStart() override;
   void DoReportLaunchSuccess() override;
   void DoReportLaunchFailure() override;
@@ -175,9 +187,10 @@ class MockUpdater : public Updater {
   MockUpdater() = default;
   ~MockUpdater() override = default;
 
-  bool Init(const AppConfig& config) override;
+  bool DoInit(const AppConfig& config) override;
   void ValidateNextBootPatch() override;
   std::string NextBootPatchPath() override;
+  std::string NextBootPatchAssetsDir() override;
   void DoReportLaunchStart() override;
   void DoReportLaunchSuccess() override;
   void DoReportLaunchFailure() override;
@@ -205,6 +218,9 @@ class MockUpdater : public Updater {
   void set_next_boot_patch_path(const std::string& path) {
     next_boot_patch_path_ = path;
   }
+  void set_next_boot_patch_assets_dir(const std::string& dir) {
+    next_boot_patch_assets_dir_ = dir;
+  }
 
   // Reset all counters and logs
   void Reset();
@@ -219,6 +235,7 @@ class MockUpdater : public Updater {
   bool init_result_ = true;
   bool should_auto_update_ = false;
   std::string next_boot_patch_path_;
+  std::string next_boot_patch_assets_dir_;
   std::string last_release_version_;
   std::string last_yaml_config_;
   std::vector<std::string> call_log_;

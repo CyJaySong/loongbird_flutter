@@ -10,7 +10,9 @@
 #include "flutter/fml/native_library.h"
 #include "flutter/fml/platform/ohos/hiappevent/ohos_hiappevent.h"
 #include "flutter/shell/common/rasterizer.h"
+#include "flutter/assets/shorebird_asset_resolver.h"
 #include "flutter/shell/common/run_configuration.h"
+#include "flutter/shell/common/shorebird/updater.h"
 #include "flutter/shell/common/thread_host.h"
 #include "flutter/shell/platform/ohos/ohos_display.h"
 #include "flutter/shell/platform/ohos/ohos_vsync_voting_mgr.h"
@@ -553,6 +555,14 @@ std::optional<RunConfiguration> OHOSShellHolder::BuildRunConfiguration(
   }
 
   RunConfiguration config(std::move(isolate_configuration));
+  if (shorebird::Updater::IsInitialized()) {
+    std::string patch_assets_dir =
+        shorebird::Updater::Instance().NextBootPatchAssetsDir();
+    if (!patch_assets_dir.empty()) {
+      config.AddAssetResolver(std::make_unique<ShorebirdAssetResolver>(
+          std::move(patch_assets_dir)));
+    }
+  }
   config.AddAssetResolver(asset_provider_->Clone());
 
   {

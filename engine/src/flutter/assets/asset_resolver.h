@@ -18,6 +18,7 @@ class AssetManager;
 class APKAssetProvider;
 class DirectoryAssetBundle;
 class OHOSAssetProvider;
+class ShorebirdAssetResolver;
 
 class AssetResolver {
  public:
@@ -31,7 +32,8 @@ class AssetResolver {
   enum AssetResolverType {
     kAssetManager,
     kApkAssetProvider,
-    kDirectoryAssetBundle
+    kDirectoryAssetBundle,
+    kShorebirdAssetResolver,
   };
 
   virtual const AssetManager* as_asset_manager() const { return nullptr; }
@@ -42,6 +44,9 @@ class AssetResolver {
     return nullptr;
   }
   virtual const OHOSAssetProvider* as_ohos_asset_provider() const {
+    return nullptr;
+  }
+  virtual const ShorebirdAssetResolver* as_shorebird_asset_resolver() const {
     return nullptr;
   }
 
