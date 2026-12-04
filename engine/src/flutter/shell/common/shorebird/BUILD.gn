@@ -2,6 +2,11 @@ import("//flutter/common/config.gni")
 import("//flutter/shell/common/shorebird/build_rust_updater.gni")
 import("//flutter/testing/testing.gni")
 
+if (is_linux) {
+  import("//build/config/sysroot.gni")
+  import("//build/toolchain/toolchain.gni")
+}
+
 if (is_ios || is_mac) {
   import("//build/config/darwin/darwin_sdk.gni")
 }
@@ -77,6 +82,25 @@ if (shorebird_updater_supported) {
       args += [
         "--mac-deployment-target",
         mac_deployment_target,
+      ]
+    }
+
+    if (is_linux && sysroot != "") {
+      # Compile the updater's C deps (e.g. aws-lc-sys, zstd-sys) against the
+      # engine's clang and sysroot (Debian Bullseye, glibc 2.31) on both cross
+      # and native Linux hosts (e.g. Ubuntu 24.04 arm64, glibc 2.39), so objects
+      # linked into libflutter_linux_gtk.so never reference newer glibc symbols
+      # such as __isoc23_sscanf / __isoc23_strtol.
+      if (host_cpu == "arm64") {
+        _clang_dir = "$buildtools_path/linux-arm64/clang/bin"
+      } else {
+        _clang_dir = "$buildtools_path/linux-x64/clang/bin"
+      }
+      args += [
+        "--linux-clang-dir",
+        rebase_path(_clang_dir, root_build_dir),
+        "--linux-sysroot",
+        sysroot,
       ]
     }
 
