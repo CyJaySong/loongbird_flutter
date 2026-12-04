@@ -53,14 +53,10 @@ REQUIRED_ANDROID_SHOREBIRD_SYMBOLS = [
     "shorebird_free_update_result",
 ]
 
-REQUIRED_IOS_SHOREBIRD_SYMBOLS = REQUIRED_ANDROID_SHOREBIRD_SYMBOLS + [
-    "shorebird_next_boot_patch_path",
-    "shorebird_should_auto_update",
-    "shorebird_start_update_thread",
-    "shorebird_report_launch_start",
-    "shorebird_report_launch_success",
-    "shorebird_report_launch_failure",
-]
+# With updater_unexported_symbols.txt (upstream #176), iOS Flutter.framework
+# hides engine-internal shorebird_* symbols and exports the same 8 Dart FFI
+# symbols as Android libflutter.so.
+REQUIRED_IOS_SHOREBIRD_SYMBOLS = REQUIRED_ANDROID_SHOREBIRD_SYMBOLS
 
 BASE_DART = r'''import 'dart:convert';
 import 'dart:typed_data';

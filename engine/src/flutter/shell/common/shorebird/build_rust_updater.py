@@ -93,6 +93,7 @@ def main():
       'cargo',
       'build',
       '--release',
+      '--locked',
       '--target',
       args.rust_target,
       '--manifest-path',
@@ -103,8 +104,9 @@ def main():
       'updater',
   ]
 
-  print(f'Running: {" ".join(cmd)}', flush=True)
-  result = subprocess.run(cmd, env=env)
+  cargo_cwd = os.path.abspath(os.path.join(args.manifest_dir, 'library'))
+  print(f'Running (in {cargo_cwd}): {" ".join(cmd)}', flush=True)
+  result = subprocess.run(cmd, env=env, cwd=cargo_cwd)
   if result.returncode != 0:
     print(f'ERROR: cargo build failed with exit code {result.returncode}', file=sys.stderr)
     return result.returncode

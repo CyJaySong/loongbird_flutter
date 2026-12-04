@@ -20,9 +20,8 @@ vars = {
   "dart_sdk_revision": "05185b1e26d6ade3d610a1decbe03e6ccc19541b",
   "dart_sdk_git": "https://github.com/CyJaySong/loongbird_dart_sdk.git",
   "updater_git": "https://github.com/CyJaySong/loongbird_updater.git",
-  # Based on 9172015 (install-time signature check in every mode, no EngineCallbacks
-  # requirement for desktop shells) + Loongbird asset delta & OHOS support.
-  "updater_rev": "a5f948acd370c389cefab1cc2c3526a53b31784f",
+  # Based on e223ff5 (Engine HTTP/BoringSSL callbacks + asset patching) + OHOS support.
+  "updater_rev": "6ad6b6d9e945e3d4f122ba21d6e9f81eb7c6b605",
 
   # WARNING: DO NOT EDIT canvaskit_cipd_instance MANUALLY
   # See `lib/web_ui/README.md` for how to roll CanvasKit to a new version.

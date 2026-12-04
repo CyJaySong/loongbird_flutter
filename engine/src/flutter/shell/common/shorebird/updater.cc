@@ -7,6 +7,7 @@
 #include "flutter/fml/logging.h"
 
 #if SHOREBIRD_PLATFORM_SUPPORTED
+#include "flutter/shell/common/shorebird/engine_callbacks.h"
 #include "third_party/updater/library/include/updater_engine.h"
 #endif
 
@@ -18,6 +19,7 @@ std::unique_ptr<Updater> Updater::instance_;
 std::mutex Updater::instance_mutex_;
 std::atomic<bool> Updater::launch_started_{false};
 std::atomic<bool> Updater::launch_completed_{false};
+std::atomic<bool> Updater::initialized_{false};
 
 Updater& Updater::Instance() {
   std::lock_guard<std::mutex> lock(instance_mutex_);
@@ -44,6 +46,19 @@ void Updater::ResetInstanceForTesting() {
 void Updater::ResetLaunchStateForTesting() {
   launch_started_.store(false);
   launch_completed_.store(false);
+  initialized_.store(false);
+}
+
+bool Updater::Init(const AppConfig& config) {
+  bool result = DoInit(config);
+  if (result) {
+    initialized_.store(true);
+  }
+  return result;
+}
+
+bool Updater::IsInitialized() {
+  return initialized_.load();
 }
 
 void Updater::ReportLaunchStart() {
@@ -78,7 +93,7 @@ void Updater::ReportLaunchFailure() {
 #if SHOREBIRD_PLATFORM_SUPPORTED
 // RealUpdater implementation - wraps the Rust C API
 
-bool RealUpdater::Init(const AppConfig& config) {
+bool RealUpdater::DoInit(const AppConfig& config) {
   // Convert paths to C strings
   std::vector<const char*> c_paths;
   c_paths.reserve(config.original_libapp_paths.size());
@@ -86,12 +101,14 @@ bool RealUpdater::Init(const AppConfig& config) {
     c_paths.push_back(path.c_str());
   }
 
-  AppParameters params;
+  // Zero-initialize so fields not set by this wrapper are always null.
+  AppParameters params = {};
   params.release_version = config.release_version.c_str();
   params.original_libapp_paths = c_paths.data();
   params.original_libapp_paths_size = static_cast<int>(c_paths.size());
   params.app_storage_dir = config.app_storage_dir.c_str();
   params.code_cache_dir = config.code_cache_dir.c_str();
+  params.host_bundle_id = nullptr;
 
   // Convert our FileCallbacks to the Rust struct
   ::FileCallbacks rust_callbacks;
@@ -100,6 +117,8 @@ bool RealUpdater::Init(const AppConfig& config) {
   rust_callbacks.seek = config.file_callbacks.seek;
   rust_callbacks.close = config.file_callbacks.close;
 
+  // Register BoringSSL signature verifier and platform HTTP client before init.
+  shorebird_set_engine_callbacks(&UpdaterEngineCallbacks());
   return shorebird_init(&params, rust_callbacks, config.yaml_config.c_str());
 }
 
@@ -109,6 +128,16 @@ void RealUpdater::ValidateNextBootPatch() {
 
 std::string RealUpdater::NextBootPatchPath() {
   char* c_path = shorebird_next_boot_patch_path();
+  if (c_path == nullptr) {
+    return "";
+  }
+  std::string path(c_path);
+  shorebird_free_string(c_path);
+  return path;
+}
+
+std::string RealUpdater::NextBootPatchAssetsDir() {
+  char* c_path = shorebird_next_boot_patch_assets_dir();
   if (c_path == nullptr) {
     return "";
   }
@@ -140,7 +169,7 @@ void RealUpdater::StartUpdateThread() {
 
 // MockUpdater implementation - for testing
 
-bool MockUpdater::Init(const AppConfig& config) {
+bool MockUpdater::DoInit(const AppConfig& config) {
   init_count_++;
   last_release_version_ = config.release_version;
   last_yaml_config_ = config.yaml_config;
@@ -156,6 +185,11 @@ void MockUpdater::ValidateNextBootPatch() {
 std::string MockUpdater::NextBootPatchPath() {
   call_log_.push_back("NextBootPatchPath");
   return next_boot_patch_path_;
+}
+
+std::string MockUpdater::NextBootPatchAssetsDir() {
+  call_log_.push_back("NextBootPatchAssetsDir");
+  return next_boot_patch_assets_dir_;
 }
 
 void MockUpdater::DoReportLaunchStart() {
@@ -193,6 +227,7 @@ void MockUpdater::Reset() {
   init_result_ = true;
   should_auto_update_ = false;
   next_boot_patch_path_.clear();
+  next_boot_patch_assets_dir_.clear();
   last_release_version_.clear();
   last_yaml_config_.clear();
   call_log_.clear();
