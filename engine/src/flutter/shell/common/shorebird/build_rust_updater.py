@@ -7,6 +7,7 @@
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 
@@ -296,6 +297,16 @@ def _configure_ohos_env(env, rust_target, ohos_toolchain):
   env[f'AR_{triple_lower}'] = ar
   env[f'RANLIB_{triple_lower}'] = ranlib
   env[f'CARGO_TARGET_{triple_upper}_LINKER'] = clang
+
+  # Point aws-lc-sys's CMake build at the exact ohos.toolchain.cmake inside the
+  # native NDK root (derived from llvm/bin -> ../..), so aws-lc-sys does not
+  # double-append `native/` when OHOS_NDK_HOME already points at native/.
+  native_dir = os.path.abspath(os.path.join(llvm_bin, '..', '..'))
+  toolchain_cmake = os.path.join(native_dir, 'build', 'cmake', 'ohos.toolchain.cmake')
+  if os.path.exists(toolchain_cmake):
+    env.setdefault(f'CMAKE_TOOLCHAIN_FILE_{triple_lower}', toolchain_cmake)
+  if shutil.which('ninja'):
+    env.setdefault(f'CMAKE_GENERATOR_{triple_lower}', 'Ninja')
 
 
 if __name__ == '__main__':
