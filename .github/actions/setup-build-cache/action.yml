@@ -1,16 +1,16 @@
-name: Setup C/C++ (sccache) and Rust Build Caches
-description: Install sccache backed by local disk + actions/cache, and configure Swatinem/rust-cache for updater.
+name: Setup C/C++ (sccache/ccache) and Rust Build Caches
+description: Configure sccache on Unix and ccache (clang-cl compatible) on Windows, plus Swatinem/rust-cache for updater.
 
 inputs:
   cache-scope:
     description: Unique cache scope identifier (e.g. linux-x64-release, windows-arm64-release)
     required: true
   cache-size:
-    description: Maximum sccache local disk cache size (integer + unit, e.g. 1200M, 1500M, 1G)
+    description: Maximum local disk cache size (integer + unit, e.g. 1200M, 1500M, 1G)
     required: false
     default: '1200M'
   enable-sccache:
-    description: Enable sccache C/C++/ObjC compilation cache
+    description: Enable C/C++/ObjC compilation cache (sccache on Unix, ccache on Windows)
     required: false
     default: 'true'
   enable-rust-cache:
@@ -25,12 +25,13 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Install sccache
-      if: ${{ inputs.enable-sccache == 'true' }}
+    # ---- Unix: sccache backed by local disk + actions/cache ----
+    - name: Install sccache (Unix)
+      if: ${{ inputs.enable-sccache == 'true' && runner.os != 'Windows' }}
       uses: mozilla-actions/sccache-action@v0.0.9
 
-    - name: Restore/save sccache local disk cache
-      if: ${{ inputs.enable-sccache == 'true' }}
+    - name: Restore/save sccache local disk cache (Unix)
+      if: ${{ inputs.enable-sccache == 'true' && runner.os != 'Windows' }}
       uses: actions/cache@v4
       with:
         path: ${{ runner.temp }}/sccache
@@ -58,29 +59,31 @@ runs:
           echo "::warning::sccache binary not found; falling back to uncached compilation"
         fi
 
-    - name: Configure & start sccache server (Windows)
+    # ---- Windows: ccache 4.x (natively supports clang-cl with -f/-W/-m flags) ----
+    - name: Setup ccache (Windows)
+      if: ${{ inputs.enable-sccache == 'true' && runner.os == 'Windows' }}
+      uses: hendrikmuhs/ccache-action@v1.2
+      with:
+        key: ccache-v1-${{ inputs.cache-scope }}-${{ github.ref_name }}
+        max-size: ${{ inputs.cache-size }}
+        variant: ccache
+
+    - name: Configure ccache for clang-cl (Windows)
       if: ${{ inputs.enable-sccache == 'true' && runner.os == 'Windows' }}
       shell: pwsh
       run: |
         $PSNativeCommandUseErrorActionPreference = $true
-        if (Get-Command sccache -ErrorAction SilentlyContinue) {
-          $sccacheDir = Join-Path $env:RUNNER_TEMP "sccache"
-          New-Item -ItemType Directory -Force -Path $sccacheDir | Out-Null
+        if (Get-Command ccache -ErrorAction SilentlyContinue) {
           @(
-            "SCCACHE_DIR=$sccacheDir"
-            "SCCACHE_CACHE_SIZE=${{ inputs.cache-size }}"
-            "SCCACHE_IDLE_TIMEOUT=0"
-            "LOONGBIRD_CC_WRAPPER=sccache"
+            "LOONGBIRD_CC_WRAPPER=ccache"
+            "CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime"
           ) | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          $env:SCCACHE_DIR = $sccacheDir
-          $env:SCCACHE_CACHE_SIZE = "${{ inputs.cache-size }}"
-          $env:SCCACHE_IDLE_TIMEOUT = "0"
-          sccache --start-server
-          sccache --version
+          ccache --version
         } else {
-          Write-Host "::warning::sccache binary not found; falling back to uncached compilation"
+          Write-Host "::warning::ccache binary not found; falling back to uncached compilation"
         }
 
+    # ---- Rust Cargo cache (all OS) ----
     - name: Setup Rust Cargo cache (updater)
       if: ${{ inputs.enable-rust-cache == 'true' }}
       uses: Swatinem/rust-cache@v2

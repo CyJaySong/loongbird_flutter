@@ -41,14 +41,17 @@ if (use_rbe) {
   compiler_prefix = string_join(" ", compiler_args)
   cl_prefix = compiler_prefix
   asm_prefix = " "
+  show_includes_flag = "/showIncludes:user"
 } else if (cc_wrapper != "") {
   compiler_prefix = ""
   cl_prefix = "$cc_wrapper "
   asm_prefix = ""
+  show_includes_flag = "/showIncludes"
 } else {
   compiler_prefix = ""
   cl_prefix = ""
   asm_prefix = ""
+  show_includes_flag = "/showIncludes:user"
 }
 
 if (current_toolchain == default_toolchain) {
@@ -125,14 +128,10 @@ template("msvc_toolchain") {
         "{{source_out_dir}}/{{target_output_name}}.{{source_name_part}}.obj",
       ]
 
-      # Use response file to avoid command line length limits on Windows
-      rspfile = "{{output}}.rsp"
-      rspfile_content = "$sys_include_flags{{defines}} {{include_dirs}} {{cflags}} {{cflags_c}}"
-
       # Label names may have spaces in them so the pdbname must be quoted. The
       # source and output don't need to be quoted because GN knows they're a
       # full file name and will quote automatically when necessary.
-      command = "$env_wrapper$cl /c {{source}} /nologo /showIncludes:user $sys_include_flags{{defines}} {{include_dirs}} {{cflags}} {{cflags_c}} /Fo{{output}} /Fd\"$pdbname\""
+      command = "$env_wrapper$cl /c {{source}} /nologo $show_includes_flag $sys_include_flags{{defines}} {{include_dirs}} {{cflags}} {{cflags_c}} /Fo{{output}} /Fd\"$pdbname\""
     }
 
     tool("cxx") {
@@ -154,12 +153,8 @@ template("msvc_toolchain") {
         "{{source_out_dir}}/{{target_output_name}}.{{source_name_part}}.obj",
       ]
 
-      # Use response file to avoid command line length limits on Windows
-      rspfile = "{{output}}.rsp"
-      rspfile_content = "$sys_include_flags{{defines}} {{include_dirs}} {{cflags}} {{cflags_cc}}"
-
       # See comment in CC tool about quoting.
-      command = "$env_wrapper$cl /c {{source}} /Fo{{output}} $flags /nologo /showIncludes:user $sys_include_flags{{defines}} {{include_dirs}} {{cflags}} {{cflags_cc}} /Fd\"$pdbname\""
+      command = "$env_wrapper$cl /c {{source}} /Fo{{output}} $flags /nologo $show_includes_flag $sys_include_flags{{defines}} {{include_dirs}} {{cflags}} {{cflags_cc}} /Fd\"$pdbname\""
     }
 
     tool("rc") {

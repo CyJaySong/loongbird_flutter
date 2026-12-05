@@ -13,12 +13,14 @@ runs:
           sccache --stop-server || true
         fi
 
-    - name: Show sccache stats & stop server (Windows)
+    - name: Show compiler cache stats (Windows)
       if: ${{ runner.os == 'Windows' }}
       shell: pwsh
       run: |
         $PSNativeCommandUseErrorActionPreference = $false
-        if (Get-Command sccache -ErrorAction SilentlyContinue) {
+        if (Get-Command ccache -ErrorAction SilentlyContinue) {
+          ccache --show-stats
+        } elseif (Get-Command sccache -ErrorAction SilentlyContinue) {
           sccache --show-stats
           sccache --stop-server
         }
