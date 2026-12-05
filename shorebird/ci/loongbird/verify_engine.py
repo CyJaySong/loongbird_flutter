@@ -1206,8 +1206,24 @@ def verify_stage4_desktop_hot_update(
 
         artifact_os = "darwin" if platform == "macos" else platform
         dart_sdk_rel = f"flutter_infra_release/flutter/{engine_rev}/dart-sdk-{artifact_os}-{arch}.zip"
+        is_rosetta_macos_x64 = False
+        if platform == "macos" and arch == "x64":
+            res = subprocess.run(
+                ["sysctl", "-n", "hw.optional.arm64"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            is_rosetta_macos_x64 = res.returncode == 0 and res.stdout.strip() == "1"
         if proxy.local_hits.get(dart_sdk_rel, 0) < 1:
-            raise RuntimeError(f"Flutter did NOT fetch local Dart SDK {dart_sdk_rel} from proxy!")
+            if is_rosetta_macos_x64:
+                _safe_print(
+                    "[stage4] Running macOS x64 verification under Rosetta 2 on Apple Silicon: "
+                    "flutter update_dart_sdk.sh intentionally uses dart-sdk-darwin-arm64 for flutter_tools "
+                    "(dart-sdk-darwin-x64 was already verified in Stage 1).\n"
+                )
+            else:
+                raise RuntimeError(f"Flutter did NOT fetch local Dart SDK {dart_sdk_rel} from proxy!")
 
         # Generate fresh RSA-2048 signing keypair
         key_dir = work / "stage4_keys"
