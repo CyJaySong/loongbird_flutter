@@ -13,6 +13,7 @@ Supports:
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -343,6 +344,40 @@ def flatten_rel_path(rel_path: str) -> str:
   return rel_path.lstrip('/').replace('/', '__')
 
 
+def _build_release_metadata(
+    engine_rev: str,
+    upstream_engine_rev: str = '',
+    asset_count: int | None = None,
+) -> tuple[str, str]:
+  """Build a fresh GitHub Release title and Markdown body."""
+  ref_name = os.environ.get('GITHUB_REF_NAME', '').strip()
+  gh_sha = os.environ.get('GITHUB_SHA', '').strip()
+  gh_server = os.environ.get('GITHUB_SERVER_URL', '').rstrip('/')
+  gh_repo = os.environ.get('GITHUB_REPOSITORY', '').strip()
+  gh_run_id = os.environ.get('GITHUB_RUN_ID', '').strip()
+  updated_at = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')
+
+  title = f'Loongbird Engine {engine_rev[:10]}'
+  if ref_name:
+    title = f'{title} ({ref_name})'
+
+  notes_lines = [
+      f'Automated Loongbird Engine artifacts for revision `{engine_rev}`.',
+      '',
+  ]
+  if upstream_engine_rev:
+    notes_lines.append(f'flutter_engine_revision: {upstream_engine_rev}')
+  if ref_name or gh_sha:
+    src_desc = f'`{ref_name}` @ `{gh_sha[:10]}`' if (ref_name and gh_sha) else f'`{ref_name or gh_sha[:10]}`'
+    notes_lines.append(f'- Source: {src_desc}')
+  notes_lines.append(f'- Updated: `{updated_at}`')
+  if asset_count is not None:
+    notes_lines.append(f'- Assets: `{asset_count}`')
+  if gh_server and gh_repo and gh_run_id:
+    notes_lines.append(f'- Workflow Run: {gh_server}/{gh_repo}/actions/runs/{gh_run_id}')
+  return title, '\n'.join(notes_lines)
+
+
 def ensure_github_release(
     repo: str,
     tag: str,
@@ -355,14 +390,7 @@ def ensure_github_release(
   if res.returncode == 0:
     return
 
-  title = f'Loongbird Engine {engine_rev[:10]}'
-  notes_lines = [
-      f'Automated Loongbird Engine artifacts for revision `{engine_rev}`.',
-      '',
-  ]
-  if upstream_engine_rev:
-    notes_lines.append(f'flutter_engine_revision: {upstream_engine_rev}')
-  notes = '\n'.join(notes_lines)
+  title, notes = _build_release_metadata(engine_rev, upstream_engine_rev)
 
   create_cmd = [
       'gh', 'release', 'create', tag,
@@ -392,6 +420,33 @@ def ensure_github_release(
       f'Failed to create GitHub release {tag} in {repo}: '
       f'{create_res.stderr.strip() or create_res.stdout.strip()}'
   )
+
+
+def refresh_github_release_metadata(
+    repo: str,
+    tag: str,
+    engine_rev: str,
+    upstream_engine_rev: str = '',
+    asset_count: int | None = None,
+) -> None:
+  """Refresh Release title and description after uploading assets."""
+  title, notes = _build_release_metadata(
+      engine_rev,
+      upstream_engine_rev=upstream_engine_rev,
+      asset_count=asset_count,
+  )
+  edit_cmd = [
+      'gh', 'release', 'edit', tag,
+      '--repo', repo,
+      '--title', title,
+      '--notes', notes,
+  ]
+  res = subprocess.run(edit_cmd, capture_output=True, text=True, check=False)
+  if res.returncode == 0:
+    print(f'[gh-release] Refreshed release title/notes for {repo}@{tag}', flush=True)
+  else:
+    err = (res.stderr or res.stdout).strip()
+    print(f'[gh-release] WARN failed to refresh release metadata for {repo}@{tag}: {err}', flush=True)
 
 
 def build_engine_manifest_snippet(
@@ -472,6 +527,13 @@ def upload_staged_dir_to_github_release(
         return 1
 
   print(f'[gh-release] Uploaded {len(files)} asset(s) to {repo}@{tag}', flush=True)
+  refresh_github_release_metadata(
+      repo,
+      tag,
+      engine_rev,
+      upstream_engine_rev=upstream_engine_rev,
+      asset_count=len(files),
+  )
   if manifest_snippet_out is not None:
     snippet = build_engine_manifest_snippet(
         stage_dir,
