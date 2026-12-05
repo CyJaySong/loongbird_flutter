@@ -67,6 +67,10 @@ if (use_ccache) {
   cxx_prefix = "ccache "
   objc_prefix = "ccache "
   link_prefix = ""
+} else if (cc_wrapper != "") {
+  cxx_prefix = "$cc_wrapper "
+  objc_prefix = "$cc_wrapper "
+  link_prefix = ""
 } else if (use_rbe) {
   remote_wrapper =
       rebase_path("//flutter/build/rbe/remote_wrapper.sh", root_build_dir)

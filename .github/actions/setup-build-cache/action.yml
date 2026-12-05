@@ -1,0 +1,90 @@
+name: Setup C/C++ (sccache) and Rust Build Caches
+description: Install sccache backed by local disk + actions/cache, and configure Swatinem/rust-cache for updater.
+
+inputs:
+  cache-scope:
+    description: Unique cache scope identifier (e.g. linux-x64-release, windows-arm64-release)
+    required: true
+  cache-size:
+    description: Maximum sccache local disk cache size (integer + unit, e.g. 1200M, 1500M, 1G)
+    required: false
+    default: '1200M'
+  enable-sccache:
+    description: Enable sccache C/C++/ObjC compilation cache
+    required: false
+    default: 'true'
+  enable-rust-cache:
+    description: Enable Swatinem/rust-cache for engine/src/flutter/third_party/updater
+    required: false
+    default: 'true'
+  rust-key-prefix:
+    description: Optional key prefix override for rust-cache
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Install sccache
+      if: ${{ inputs.enable-sccache == 'true' }}
+      uses: mozilla-actions/sccache-action@v0.0.9
+
+    - name: Restore/save sccache local disk cache
+      if: ${{ inputs.enable-sccache == 'true' }}
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/sccache
+        key: sccache-v1-${{ inputs.cache-scope }}-${{ github.ref_name }}-${{ github.sha }}
+        restore-keys: |
+          sccache-v1-${{ inputs.cache-scope }}-${{ github.ref_name }}-
+          sccache-v1-${{ inputs.cache-scope }}-
+
+    - name: Configure & start sccache server (Unix)
+      if: ${{ inputs.enable-sccache == 'true' && runner.os != 'Windows' }}
+      shell: bash
+      run: |
+        if command -v sccache >/dev/null 2>&1; then
+          SCCACHE_DIR="$RUNNER_TEMP/sccache"
+          mkdir -p "$SCCACHE_DIR"
+          {
+            echo "SCCACHE_DIR=$SCCACHE_DIR"
+            echo "SCCACHE_CACHE_SIZE=${{ inputs.cache-size }}"
+            echo "SCCACHE_IDLE_TIMEOUT=0"
+            echo "LOONGBIRD_CC_WRAPPER=sccache"
+          } >> "$GITHUB_ENV"
+          SCCACHE_DIR="$SCCACHE_DIR" SCCACHE_CACHE_SIZE="${{ inputs.cache-size }}" SCCACHE_IDLE_TIMEOUT=0 sccache --start-server
+          sccache --version
+        else
+          echo "::warning::sccache binary not found; falling back to uncached compilation"
+        fi
+
+    - name: Configure & start sccache server (Windows)
+      if: ${{ inputs.enable-sccache == 'true' && runner.os == 'Windows' }}
+      shell: pwsh
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        if (Get-Command sccache -ErrorAction SilentlyContinue) {
+          $sccacheDir = Join-Path $env:RUNNER_TEMP "sccache"
+          New-Item -ItemType Directory -Force -Path $sccacheDir | Out-Null
+          @(
+            "SCCACHE_DIR=$sccacheDir"
+            "SCCACHE_CACHE_SIZE=${{ inputs.cache-size }}"
+            "SCCACHE_IDLE_TIMEOUT=0"
+            "LOONGBIRD_CC_WRAPPER=sccache"
+          ) | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $env:SCCACHE_DIR = $sccacheDir
+          $env:SCCACHE_CACHE_SIZE = "${{ inputs.cache-size }}"
+          $env:SCCACHE_IDLE_TIMEOUT = "0"
+          sccache --start-server
+          sccache --version
+        } else {
+          Write-Host "::warning::sccache binary not found; falling back to uncached compilation"
+        }
+
+    - name: Setup Rust Cargo cache (updater)
+      if: ${{ inputs.enable-rust-cache == 'true' }}
+      uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: engine/src/flutter/third_party/updater
+        prefix-key: v1-rust-${{ inputs.rust-key-prefix || inputs.cache-scope }}
+        cache-on-failure: true

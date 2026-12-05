@@ -937,3 +937,12 @@ action("abi_hars") {
     ]
   }
 }
+
+if (host_os == "mac") {
+  group("mac_x64_host_tools") {
+    deps = [
+      "//flutter/third_party/dart/runtime/bin:analyze_snapshot(//build/toolchain/mac:clang_x64)",
+      "//flutter/third_party/dart/runtime/bin:gen_snapshot(//build/toolchain/mac:clang_x64)",
+    ]
+  }
+}
