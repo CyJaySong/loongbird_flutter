@@ -140,7 +140,7 @@ jobs:
         uses: ./.github/actions/setup-build-cache
         with:
           cache-scope: ohos-arm64-linux-x64
-          cache-size: '1200M'
+          cache-size: '2G'
 
       - name: Build OHOS ARM64 engine, gen_snapshot, analyze_snapshot, aot-tools.dill & patch CLI
         run: |
