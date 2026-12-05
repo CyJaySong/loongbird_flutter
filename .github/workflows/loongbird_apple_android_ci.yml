@@ -80,7 +80,7 @@ jobs:
         uses: ./.github/actions/setup-build-cache
         with:
           cache-scope: macos-arm64-release
-          cache-size: '1200M'
+          cache-size: '3G'
 
       - name: Build macOS ARM64 host_release (dart_sdk + FlutterMacOS + gen_snapshot) & patch CLI
         run: |
@@ -171,7 +171,7 @@ jobs:
         uses: ./.github/actions/setup-build-cache
         with:
           cache-scope: macos-x64-release
-          cache-size: '1200M'
+          cache-size: '3G'
 
       - name: Build macOS x64 host_release (dart_sdk + FlutterMacOS + gen_snapshot) & patch CLI
         run: |
@@ -218,7 +218,7 @@ jobs:
           if ! /usr/bin/pgrep -q oahd; then
             softwareupdate --install-rosetta --agree-to-license || true
           fi
-          arch -x86_64 /usr/bin/python3 shorebird/ci/loongbird/verify_engine.py \
+          python3 shorebird/ci/loongbird/verify_engine.py \
             --platform macos \
             --arch x64 \
             --artifacts-dir staged_artifacts \

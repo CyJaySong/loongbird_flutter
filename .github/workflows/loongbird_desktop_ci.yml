@@ -136,7 +136,7 @@ jobs:
         uses: ./.github/actions/setup-build-cache
         with:
           cache-scope: linux-x64-release
-          cache-size: '1200M'
+          cache-size: '2G'
 
       - name: Build Linux host_release (dart_sdk + flutter_gtk) & patch CLI
         run: |
@@ -316,7 +316,7 @@ jobs:
         uses: ./.github/actions/setup-build-cache
         with:
           cache-scope: windows-x64-release
-          cache-size: '1500M'
+          cache-size: '2G'
 
       - name: Build Windows host_release (dart_sdk + windows_flutter) & patch.exe
         shell: pwsh
@@ -681,7 +681,7 @@ jobs:
         uses: ./.github/actions/setup-build-cache
         with:
           cache-scope: linux-arm64-release
-          cache-size: '1200M'
+          cache-size: '2G'
 
       - name: Build Linux ARM64 host_release (dart_sdk + flutter_gtk) & patch CLI
         run: |
@@ -762,17 +762,17 @@ jobs:
           retention-days: 14
 
   # ==========================================================================
-  # WINDOWS ARM64 SHARDS (Cross-compiled on fast windows-2022, verified on windows-11-arm)
+  # WINDOWS ARM64 SHARDS (Native windows-11-arm with /Z7 + ccache 4.x)
   # ==========================================================================
 
   windows-arm64-host-release:
     if: ${{ !inputs.verify_only && (inputs.platforms == 'all' || inputs.platforms == 'arm64' || inputs.platforms == 'windows-arm64') }}
-    runs-on: windows-2022
-    timeout-minutes: 210
-    name: '🪟 Windows ARM64 Host Release (Cross on windows-2022)'
+    runs-on: windows-11-arm
+    timeout-minutes: 240
+    name: '🪟 Windows ARM64 Host Release (Native windows-11-arm + /Z7 + ccache)'
     env:
       DEPOT_TOOLS_WIN_TOOLCHAIN: '0'
-      GYP_MSVS_VERSION: '2022'
+      GYP_MSVS_VERSION: '2026'
     steps:
       - name: Enable git longpaths
         shell: pwsh
@@ -788,9 +788,9 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.13'
 
-      - name: Ensure VS ARM64 C++ cross-compile toolchain
+      - name: Ensure VS ARM64 C++ toolchain
         shell: pwsh
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -798,7 +798,7 @@ jobs:
           if (-not $vsRoot) { throw "Visual Studio installation not found" }
           Write-Host "Visual Studio: $vsRoot"
           $arm64Cl = Get-ChildItem -Path (Join-Path $vsRoot 'VC\Tools\MSVC') -Filter cl.exe -Recurse -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -like "*\Hostx64\arm64\cl.exe" -or $_.FullName -like "*\Hostarm64\arm64\cl.exe" } |
+            Where-Object { $_.FullName -like "*\Hostarm64\arm64\cl.exe" -or $_.FullName -like "*\Hostx64\arm64\cl.exe" } |
             Select-Object -First 1
           if (-not $arm64Cl) {
             Write-Host "Installing VS ARM64 C++ build tools..."
@@ -825,7 +825,7 @@ jobs:
         uses: ./.github/actions/setup-build-cache
         with:
           cache-scope: windows-arm64-release
-          cache-size: '1500M'
+          cache-size: '2G'
 
       - name: Build Windows ARM64 host_release (dart_sdk + windows_flutter) & patch.exe
         shell: pwsh
@@ -876,12 +876,12 @@ jobs:
 
   windows-arm64-host-debug:
     if: ${{ !inputs.verify_only && inputs.build_host_debug && (inputs.platforms == 'all' || inputs.platforms == 'arm64' || inputs.platforms == 'windows-arm64') }}
-    runs-on: windows-2022
-    timeout-minutes: 210
+    runs-on: windows-11-arm
+    timeout-minutes: 330
     name: '🪟 Windows ARM64 Host Debug Artifacts'
     env:
       DEPOT_TOOLS_WIN_TOOLCHAIN: '0'
-      GYP_MSVS_VERSION: '2022'
+      GYP_MSVS_VERSION: '2026'
     steps:
       - name: Enable git longpaths
         shell: pwsh
@@ -897,7 +897,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.13'
 
       - name: Ensure VS ARM64 C++ cross-compile toolchain
         shell: pwsh
