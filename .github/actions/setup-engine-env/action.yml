@@ -1,0 +1,196 @@
+name: Setup Loongbird Engine Build Environment
+description: Resolve ENGINE_REV, prepare tools/disk, configure git auth & depot_tools, and run shallow gclient sync.
+
+inputs:
+  github-token:
+    description: GitHub PAT (LOONGBIRD_GITHUB_TOKEN) for private loongbird_dart_sdk repo
+    required: false
+    default: ''
+  deps-file:
+    description: DEPS file name (DEPS or DEPS_ohos)
+    required: false
+    default: DEPS
+  download-android-deps:
+    description: Python boolean literal for gclient custom_vars.download_android_deps
+    required: false
+    default: 'False'
+  download-jdk:
+    description: Python boolean literal for gclient custom_vars.download_jdk
+    required: false
+    default: 'False'
+  download-dart-sdk:
+    description: Python boolean literal for gclient custom_vars.download_dart_sdk
+    required: false
+    default: 'False'
+  free-disk-space:
+    description: Free unused preinstalled SDKs on runner disk before sync
+    required: false
+    default: 'false'
+  apt-packages:
+    description: Space-separated Linux apt packages to install
+    required: false
+    default: ''
+  install-ninja-brew:
+    description: Install ninja via Homebrew on macOS
+    required: false
+    default: 'false'
+  rust-target:
+    description: Optional rustup target triple to install
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve ENGINE_REV (Unix)
+      if: ${{ runner.os != 'Windows' }}
+      shell: bash
+      run: |
+        ENGINE_REV="$(tr -d '[:space:]' < bin/internal/engine.version)"
+        echo "ENGINE_REV=$ENGINE_REV" >> "$GITHUB_ENV"
+        echo "ENGINE_REV=$ENGINE_REV"
+
+    - name: Resolve ENGINE_REV (Windows)
+      if: ${{ runner.os == 'Windows' }}
+      shell: pwsh
+      run: |
+        $engineRev = (Get-Content -Raw bin/internal/engine.version).Trim()
+        "ENGINE_REV=$engineRev" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        Write-Host "ENGINE_REV=$engineRev"
+
+    - name: Free runner disk space (Linux)
+      if: ${{ inputs.free-disk-space == 'true' && runner.os == 'Linux' }}
+      shell: bash
+      run: |
+        df -h
+        sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+        df -h
+
+    - name: Free runner disk space (Windows)
+      if: ${{ inputs.free-disk-space == 'true' && runner.os == 'Windows' }}
+      shell: pwsh
+      run: |
+        Get-PSDrive -PSProvider FileSystem
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "C:\Android", "C:\ghcup", "C:\hostedtoolcache\windows\CodeQL"
+        Get-PSDrive -PSProvider FileSystem
+
+    - name: Install Linux apt packages
+      if: ${{ inputs.apt-packages != '' && runner.os == 'Linux' }}
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends ${{ inputs.apt-packages }}
+
+    - name: Install ninja via Homebrew (macOS)
+      if: ${{ inputs.install-ninja-brew == 'true' && runner.os == 'macOS' }}
+      shell: bash
+      run: |
+        command -v ninja >/dev/null 2>&1 || brew install ninja
+
+    - name: Configure git auth & depot_tools (Unix)
+      if: ${{ runner.os != 'Windows' }}
+      shell: bash
+      env:
+        LOONGBIRD_GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: |
+        if [ -n "$LOONGBIRD_GITHUB_TOKEN" ]; then
+          git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/cyjaysong/loongbird_dart_sdk".insteadOf "https://github.com/cyjaysong/loongbird_dart_sdk"
+          git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/CyJaySong/loongbird_dart_sdk".insteadOf "https://github.com/CyJaySong/loongbird_dart_sdk"
+        fi
+        DEPOT_DIR="$RUNNER_TEMP/depot_tools"
+        if [ ! -d "$DEPOT_DIR" ]; then
+          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$DEPOT_DIR"
+        fi
+        echo "$DEPOT_DIR" >> "$GITHUB_PATH"
+
+    - name: Configure git auth & depot_tools (Windows)
+      if: ${{ runner.os == 'Windows' }}
+      shell: pwsh
+      env:
+        LOONGBIRD_GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: |
+        if ($env:LOONGBIRD_GITHUB_TOKEN) {
+          git config --global "url.https://x-access-token:$($env:LOONGBIRD_GITHUB_TOKEN)@github.com/cyjaysong/loongbird_dart_sdk.insteadOf" "https://github.com/cyjaysong/loongbird_dart_sdk"
+          git config --global "url.https://x-access-token:$($env:LOONGBIRD_GITHUB_TOKEN)@github.com/CyJaySong/loongbird_dart_sdk.insteadOf" "https://github.com/CyJaySong/loongbird_dart_sdk"
+        }
+        $depot = Join-Path $env:RUNNER_TEMP "depot_tools"
+        if (-not (Test-Path $depot)) {
+          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git $depot
+        }
+        $depot | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+    - name: gclient sync (Unix)
+      if: ${{ runner.os != 'Windows' }}
+      shell: bash
+      run: |
+        cat > .gclient <<EOF
+        solutions = [
+          {
+            "name": ".",
+            "url": "https://github.com/cyjaysong/loongbird_flutter.git",
+            "deps_file": "${{ inputs.deps-file }}",
+            "managed": False,
+            "custom_vars": {
+              "download_android_deps": ${{ inputs.download-android-deps }},
+              "download_fuchsia_deps": False,
+              "download_emsdk": False,
+              "download_esbuild": False,
+              "download_jdk": ${{ inputs.download-jdk }},
+              "download_dart_sdk": ${{ inputs.download-dart-sdk }},
+              "setup_githooks": False,
+            },
+          },
+        ]
+        EOF
+        gclient sync --no-history --shallow --delete_unversioned_trees
+
+    - name: gclient sync (Windows)
+      if: ${{ runner.os == 'Windows' }}
+      shell: pwsh
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        @"
+        solutions = [
+          {
+            "name": ".",
+            "url": "https://github.com/cyjaysong/loongbird_flutter.git",
+            "deps_file": "${{ inputs.deps-file }}",
+            "managed": False,
+            "custom_vars": {
+              "download_android_deps": ${{ inputs.download-android-deps }},
+              "download_fuchsia_deps": False,
+              "download_emsdk": False,
+              "download_esbuild": False,
+              "download_jdk": ${{ inputs.download-jdk }},
+              "download_dart_sdk": ${{ inputs.download-dart-sdk }},
+              "setup_githooks": False,
+            },
+          },
+        ]
+        "@ | Set-Content -Path .gclient -Encoding ascii
+        gclient.bat sync --no-history --shallow --delete_unversioned_trees
+
+    - name: Install Rust target for host & updater toolchains (Unix)
+      if: ${{ inputs.rust-target != '' && runner.os != 'Windows' }}
+      shell: bash
+      run: |
+        if ! command -v rustup >/dev/null 2>&1; then
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+        fi
+        rustup target add ${{ inputs.rust-target }}
+        if [ -d engine/src/flutter/third_party/updater ]; then
+          (cd engine/src/flutter/third_party/updater && rustup target add ${{ inputs.rust-target }})
+        fi
+
+    - name: Install Rust target for host & updater toolchains (Windows)
+      if: ${{ inputs.rust-target != '' && runner.os == 'Windows' }}
+      shell: pwsh
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        rustup target add ${{ inputs.rust-target }}
+        if (Test-Path engine/src/flutter/third_party/updater) {
+          Push-Location engine/src/flutter/third_party/updater
+          try { rustup target add ${{ inputs.rust-target }} } finally { Pop-Location }
+        }

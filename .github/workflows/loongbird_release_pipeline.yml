@@ -20,6 +20,29 @@ on:
         description: '跳过 Stage 1 编译，直接把已有的最新 GHA 产物发布到 Release'
         type: boolean
         default: false
+      desktop_platforms:
+        description: '桌面构建范围（all / none / linux / windows / arm64 / linux-arm64 / windows-arm64）'
+        type: choice
+        default: all
+        options:
+          - all
+          - none
+          - linux
+          - windows
+          - arm64
+          - linux-arm64
+          - windows-arm64
+      apple_android_targets:
+        description: 'Apple/Android 构建范围（all / none / macos-arm64 / macos-x64 / ios-arm64 / android）'
+        type: choice
+        default: all
+        options:
+          - all
+          - none
+          - macos-arm64
+          - macos-x64
+          - ios-arm64
+          - android
       upstream_engine_rev:
         description: '上游官方 Flutter 引擎修订号（未自建的 host_debug 走网关 302 回源时使用）'
         type: string
@@ -50,22 +73,23 @@ on:
 
 jobs:
   build-desktop:
-    if: ${{ !inputs.skip_build }}
+    if: ${{ !inputs.skip_build && inputs.desktop_platforms != 'none' }}
     uses: ./.github/workflows/loongbird_desktop_ci.yml
     with:
-      platforms: all
+      platforms: ${{ inputs.desktop_platforms }}
       verify_only: false
       build_host_debug: false
+      build_linux_android_gen_snapshot: false
       upload_to_gateway: false
       upload_to_github_release: false
       run_verify: true
     secrets: inherit
 
   build-apple-android:
-    if: ${{ !inputs.skip_build }}
+    if: ${{ !inputs.skip_build && inputs.apple_android_targets != 'none' }}
     uses: ./.github/workflows/loongbird_apple_android_ci.yml
     with:
-      targets: all
+      targets: ${{ inputs.apple_android_targets }}
       run_verify: true
       upload_to_github_release: false
     secrets: inherit

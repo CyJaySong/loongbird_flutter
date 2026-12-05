@@ -1,0 +1,25 @@
+name: Flush sccache Stats & Stop Server
+description: Print sccache hit/miss summary and stop the local sccache server cleanly before actions/cache save.
+
+runs:
+  using: composite
+  steps:
+    - name: Show sccache stats & stop server (Unix)
+      if: ${{ runner.os != 'Windows' }}
+      shell: bash
+      run: |
+        if command -v sccache >/dev/null 2>&1; then
+          sccache --show-stats || true
+          sccache --stop-server || true
+        fi
+
+    - name: Show sccache stats & stop server (Windows)
+      if: ${{ runner.os == 'Windows' }}
+      shell: pwsh
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $false
+        if (Get-Command sccache -ErrorAction SilentlyContinue) {
+          sccache --show-stats
+          sccache --stop-server
+        }
+        exit 0

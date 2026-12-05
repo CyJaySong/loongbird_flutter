@@ -125,6 +125,11 @@ def main(argv: list[str]) -> int:
         action="store_true",
         help="Also fetch optional host_debug artifacts (disabled by default; gateway 302s upstream).",
     )
+    parser.add_argument(
+        "--skip-android-gen-snapshot",
+        action="store_true",
+        help="Skip fetching loongbird-<plat>-android-* artifacts (e.g. Linux Android gen_snapshot is built & verified by apple-android CI).",
+    )
     args = parser.parse_args(argv)
 
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
@@ -144,10 +149,13 @@ def main(argv: list[str]) -> int:
     else:
         artifact_names = [
             f"loongbird-{plat}-host-release-{rev}",
-            f"loongbird-{plat}-android-arm64-{rev}",
-            f"loongbird-{plat}-android-arm-{rev}",
-            f"loongbird-{plat}-android-x64-{rev}",
         ]
+        if not args.skip_android_gen_snapshot:
+            artifact_names.extend([
+                f"loongbird-{plat}-android-arm64-{rev}",
+                f"loongbird-{plat}-android-arm-{rev}",
+                f"loongbird-{plat}-android-x64-{rev}",
+            ])
         if args.include_host_debug:
             artifact_names.append(f"loongbird-{plat}-host-debug-{rev}")
 

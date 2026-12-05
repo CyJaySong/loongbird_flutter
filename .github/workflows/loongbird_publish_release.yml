@@ -170,9 +170,6 @@ jobs:
           else:
             artifact_names = [
                 f'loongbird-linux-host-release-{rev}',
-                f'loongbird-linux-android-arm64-{rev}',
-                f'loongbird-linux-android-arm-{rev}',
-                f'loongbird-linux-android-x64-{rev}',
                 f'loongbird-linux-arm64-host-release-{rev}',
                 f'loongbird-windows-host-release-{rev}',
                 f'loongbird-windows-android-arm64-{rev}',

@@ -852,6 +852,7 @@ def verify_stage2_tools_and_android_gen_snapshot(
     work: Path,
     sdk_dir: Path,
     arch: str = "x64",
+    skip_android_gen_snapshot: bool = False,
 ) -> None:
     _safe_print(
         f"\n=== STAGE 2: Host Debug Tools ({platform}-{arch})"
@@ -995,6 +996,13 @@ def verify_stage2_tools_and_android_gen_snapshot(
         _safe_print(
             f"[stage2] PASS: Host {platform}-{arch} release gen_snapshot & AArch64 AOT ELF "
             f"({elf_out.stat().st_size} B, e_machine=183)\n"
+        )
+        return
+
+    if skip_android_gen_snapshot:
+        _safe_print(
+            f"[stage2] Skipping Android cross-arch gen_snapshot check on {platform}-{arch} "
+            "(verified by android-engine CI).\n"
         )
         return
 
@@ -1280,9 +1288,14 @@ def verify_stage4_desktop_hot_update(
                 entitlements, encoding="utf-8", newline="\n"
             )
             xc_arch = "arm64" if arch == "arm64" else "x86_64"
+            excluded_arch = "x86_64" if arch == "arm64" else "arm64"
             rel_xcconfig = app_dir / "macos" / "Runner" / "Configs" / "Release.xcconfig"
             with rel_xcconfig.open("a", encoding="utf-8", newline="\n") as f:
-                f.write(f"\nARCHS = {xc_arch}\nONLY_ACTIVE_ARCH = YES\n")
+                f.write(
+                    f"\nARCHS = {xc_arch}\n"
+                    f"EXCLUDED_ARCHS = {excluded_arch}\n"
+                    f"ONLY_ACTIVE_ARCH = NO\n"
+                )
 
         run_cmd([*flutter_cmd, "pub", "get"], cwd=app_dir, env=build_env, timeout=300)
 
@@ -1535,6 +1548,11 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--upstream-engine-rev", default=UPSTREAM_FLUTTER_3449_REV)
     parser.add_argument("--upstream-storage-url", default=UPSTREAM_STORAGE_URL)
     parser.add_argument("--workdir", default="")
+    parser.add_argument(
+        "--skip-android-gen-snapshot",
+        action="store_true",
+        help="Skip Stage 2c Android cross-arch gen_snapshot verification.",
+    )
     args = parser.parse_args(argv)
 
     flutter_root = Path(args.flutter_root).resolve()
@@ -1565,7 +1583,13 @@ def main(argv: list[str]) -> int:
     try:
         sdk_dir = verify_stage1_dart_sdk(artifacts_dir, engine_rev, args.platform, work, arch=args.arch)
         verify_stage2_tools_and_android_gen_snapshot(
-            artifacts_dir, engine_rev, args.platform, work, sdk_dir, arch=args.arch
+            artifacts_dir,
+            engine_rev,
+            args.platform,
+            work,
+            sdk_dir,
+            arch=args.arch,
+            skip_android_gen_snapshot=args.skip_android_gen_snapshot,
         )
         patch_bin = verify_stage3_patch_cli(artifacts_dir, engine_rev, args.platform, work, arch=args.arch)
         verify_stage4_desktop_hot_update(
