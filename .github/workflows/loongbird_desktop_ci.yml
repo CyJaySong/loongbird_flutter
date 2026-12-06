@@ -1,21 +1,18 @@
 name: Loongbird 桌面端引擎构建与验证（Linux / Windows）
 
-# Builds all Linux x64 and Windows x64 Loongbird Engine / Dart SDK / Android
-# host gen_snapshot / patch CLI artifacts, uploads them to GitHub Actions
-# Artifacts and optionally to Loongbird's self-hosted Engine Artifact Gateway,
-# and runs pure-engine functional verification (Dart SDK + AOT + Android 3-ABI
-# gen_snapshot + Rust patch + 3-run desktop RSA-2048 strict hot-update against
-# local 127.0.0.1 mock servers — zero CLI or external gateway dependency).
+# Builds and verifies desktop Loongbird Engine / Dart SDK / Windows Android
+# host gen_snapshot / patch CLI artifacts across 4 desktop architectures:
+#   * Linux x64 (`ubuntu-22.04`) & Linux ARM64 (`ubuntu-24.04-arm`)
+#   * Windows x64 (`windows-2022`) & Windows ARM64 (cross-compiled on `windows-2022`, verified natively on `windows-11-arm`)
+#   * Windows x64 Android 3-ABI gen_snapshot (merged single job with shared gclient sync & sccache)
 #
-# Required / Optional Repository Secrets:
-#   LOONGBIRD_GITHUB_TOKEN    - GitHub PAT for GitHub repos (loongbird_dart_sdk / loongbird)
-#                               (required while loongbird_dart_sdk is private)
-#   LOONGBIRD_API_TOKEN       - Optional Loongbird gateway Bearer token (sb_api_...)
-#                               (only needed when upload_to_gateway=true or skip_existing_builds=true)
+# Linux Android 3-ABI gen_snapshot is built & verified by `loongbird_apple_android_ci.yml`
+# (avoiding duplicate compilation); enable `build_linux_android_gen_snapshot=true` only
+# when running desktop CI completely standalone without apple/android CI.
 
 permissions:
   contents: write
-  actions: read
+  actions: write
 
 on:
   workflow_call:
@@ -27,6 +24,9 @@ on:
         type: boolean
         default: false
       build_host_debug:
+        type: boolean
+        default: false
+      build_linux_android_gen_snapshot:
         type: boolean
         default: false
       upload_to_gateway:
@@ -71,12 +71,16 @@ on:
         description: '额外构建 host_debug artifacts.zip（默认关闭：热更无需，网关会自动 302 回源上游）'
         type: boolean
         default: false
+      build_linux_android_gen_snapshot:
+        description: '额外在桌面 CI 构建 Linux Android 3-ABI gen_snapshot（默认关闭：Apple/Android CI 已内置构建并验证）'
+        type: boolean
+        default: false
       upload_to_gateway:
         description: '将产物直接上传到自建引擎网关（默认关闭：推荐使用 GitHub Release 托管）'
         type: boolean
         default: false
       upload_to_github_release:
-        description: '将构建产物上传到 GitHub Release（engine-<ENGINE_REV>，免费托管 + gh-proxy 加速）'
+        description: '将构建产物上传到 GitHub Release（engine-<ENGINE_REV>）'
         type: boolean
         default: false
       github_release_repo:
@@ -88,7 +92,7 @@ on:
         type: boolean
         default: false
       allow_413_fallback:
-        description: '上传网关遇 HTTP 413 体积限制时仅告警不报错（仍保留在 GHA 产物中）'
+        description: '上传网关遇 HTTP 413 体积限制时仅告警不报错'
         type: boolean
         default: true
       run_verify:
@@ -112,7 +116,7 @@ jobs:
   linux-host-release:
     if: ${{ !inputs.verify_only && (inputs.platforms == 'all' || inputs.platforms == 'linux') }}
     runs-on: ubuntu-22.04
-    timeout-minutes: 180
+    timeout-minutes: 150
     name: '🐧 Linux x64 Host Release (Dart SDK + GTK + patch)'
     steps:
       - name: Checkout loongbird_flutter
@@ -120,82 +124,22 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Check existing artifacts on gateway
-        id: check
-        env:
-          LOONGBIRD_GATEWAY_URL: ${{ inputs.gateway_url }}
-          LOONGBIRD_API_TOKEN: ${{ secrets.LOONGBIRD_API_TOKEN }}
-        run: |
-          ENGINE_REV="$(tr -d '[:space:]' < bin/internal/engine.version)"
-          echo "ENGINE_REV=$ENGINE_REV" >> "$GITHUB_ENV"
-          if [ "${{ inputs.skip_existing_builds }}" = "true" ] && [ -n "$LOONGBIRD_API_TOKEN" ]; then
-            if python3 shorebird/ci/loongbird/upload_artifacts.py \
-              --check-exists "flutter_infra_release/flutter/${ENGINE_REV}/dart-sdk-linux-x64.zip" \
-              --check-exists "flutter_infra_release/flutter/${ENGINE_REV}/linux-x64-release/linux-x64-flutter-gtk.zip" \
-              --check-exists "shorebird/${ENGINE_REV}/patch-linux-x64.zip"; then
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              echo "All Linux host_release artifacts already exist on gateway; skipping build."
-              exit 0
-            fi
-          fi
-          echo "skip=false" >> "$GITHUB_OUTPUT"
+      - name: Setup engine build environment
+        uses: ./.github/actions/setup-engine-env
+        with:
+          github-token: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
+          free-disk-space: 'true'
+          apt-packages: libgtk-3-dev libfreetype6-dev pkg-config ninja-build curl zip unzip
+          rust-target: x86_64-unknown-linux-gnu
 
-      - name: Free runner disk space
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        run: |
-          df -h
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /opt/hostedtoolcache/CodeQL
-          df -h
-
-      - name: Install Linux build dependencies & Rust target
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-3-dev libfreetype6-dev pkg-config ninja-build curl zip unzip
-          rustup target add x86_64-unknown-linux-gnu
-
-      - name: Configure git auth & depot_tools
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        env:
-          LOONGBIRD_GITHUB_TOKEN: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
-        run: |
-          if [ -n "$LOONGBIRD_GITHUB_TOKEN" ]; then
-            git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/cyjaysong/loongbird_dart_sdk".insteadOf "https://github.com/cyjaysong/loongbird_dart_sdk"
-            git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/CyJaySong/loongbird_dart_sdk".insteadOf "https://github.com/CyJaySong/loongbird_dart_sdk"
-          fi
-          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$HOME/depot_tools"
-          echo "$HOME/depot_tools" >> "$GITHUB_PATH"
-
-      - name: gclient sync (minimal Linux host deps)
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        run: |
-          cat > .gclient <<'EOF'
-          solutions = [
-            {
-              "name": ".",
-              "url": "https://github.com/cyjaysong/loongbird_flutter.git",
-              "deps_file": "DEPS",
-              "managed": False,
-              "custom_vars": {
-                "download_android_deps": False,
-                "download_fuchsia_deps": False,
-                "download_emsdk": False,
-                "download_esbuild": False,
-                "download_jdk": False,
-                "download_dart_sdk": False,
-                "setup_githooks": False,
-              },
-            },
-          ]
-          EOF
-          gclient sync --no-history --shallow --delete_unversioned_trees
+      - name: Setup sccache & Rust build caches
+        uses: ./.github/actions/setup-build-cache
+        with:
+          cache-scope: linux-x64-release
+          cache-size: '2G'
 
       - name: Build Linux host_release (dart_sdk + flutter_gtk) & patch CLI
-        if: ${{ steps.check.outputs.skip != 'true' }}
         run: |
-          echo "Building for ENGINE_REV=$ENGINE_REV"
-
           cargo build --release --manifest-path engine/src/flutter/third_party/updater/patch/Cargo.toml
 
           python3 shorebird/ci/loongbird/run_gn.py -- --runtime-mode=release
@@ -203,8 +147,11 @@ jobs:
             dart_sdk \
             flutter/shell/platform/linux:flutter_gtk
 
+      - name: Flush sccache stats
+        if: always()
+        uses: ./.github/actions/flush-sccache
+
       - name: Package & stage Linux host_release artifacts
-        if: ${{ steps.check.outputs.skip != 'true' }}
         run: |
           python3 shorebird/ci/loongbird/upload_artifacts.py \
             --zip-dir "engine/src/out/host_release/dart-sdk=staged_tmp/dart-sdk-linux-x64.zip:dart-sdk" \
@@ -215,29 +162,14 @@ jobs:
             --map "staged_tmp/patch-linux-x64.zip=shorebird/${ENGINE_REV}/patch-linux-x64.zip"
 
       - name: Upload GitHub Actions artifacts
-        if: ${{ steps.check.outputs.skip != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: loongbird-linux-host-release-${{ env.ENGINE_REV }}
           path: staged_artifacts
           retention-days: 14
 
-      - name: Upload to Loongbird Gateway
-        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_gateway }}
-        env:
-          LOONGBIRD_GATEWAY_URL: ${{ inputs.gateway_url }}
-          LOONGBIRD_API_TOKEN: ${{ secrets.LOONGBIRD_API_TOKEN }}
-        run: |
-          EXTRA_FLAGS=""
-          if [ "${{ inputs.allow_413_fallback }}" = "true" ]; then
-            EXTRA_FLAGS="--allow-413-fallback"
-          fi
-          python3 shorebird/ci/loongbird/upload_artifacts.py \
-            --upload-dir staged_artifacts \
-            $EXTRA_FLAGS
-
       - name: Publish to GitHub Release
-        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_github_release }}
+        if: ${{ inputs.upload_to_github_release }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -259,247 +191,90 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Check existing artifacts on gateway
-        id: check
-        env:
-          LOONGBIRD_GATEWAY_URL: ${{ inputs.gateway_url }}
-          LOONGBIRD_API_TOKEN: ${{ secrets.LOONGBIRD_API_TOKEN }}
-        run: |
-          ENGINE_REV="$(tr -d '[:space:]' < bin/internal/engine.version)"
-          echo "ENGINE_REV=$ENGINE_REV" >> "$GITHUB_ENV"
-          if [ "${{ inputs.skip_existing_builds }}" = "true" ] && [ -n "$LOONGBIRD_API_TOKEN" ]; then
-            if python3 shorebird/ci/loongbird/upload_artifacts.py \
-              --check-exists "flutter_infra_release/flutter/${ENGINE_REV}/linux-x64/artifacts.zip"; then
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              echo "Linux host_debug artifact already exists on gateway; skipping build."
-              exit 0
-            fi
-          fi
-          echo "skip=false" >> "$GITHUB_OUTPUT"
+      - name: Setup engine build environment
+        uses: ./.github/actions/setup-engine-env
+        with:
+          github-token: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
+          free-disk-space: 'true'
+          apt-packages: libgtk-3-dev libfreetype6-dev pkg-config ninja-build curl zip unzip
 
-      - name: Free runner disk space
-        if: ${{ steps.check.outputs.skip != 'true' }}
+      - name: Build Linux host_debug artifacts.zip
         run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /opt/hostedtoolcache/CodeQL
-
-      - name: Install Linux build dependencies & Rust target
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-3-dev libfreetype6-dev pkg-config ninja-build curl zip unzip
-          rustup target add x86_64-unknown-linux-gnu
-
-      - name: Configure git auth & depot_tools
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        env:
-          LOONGBIRD_GITHUB_TOKEN: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
-        run: |
-          if [ -n "$LOONGBIRD_GITHUB_TOKEN" ]; then
-            git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/cyjaysong/loongbird_dart_sdk".insteadOf "https://github.com/cyjaysong/loongbird_dart_sdk"
-            git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/CyJaySong/loongbird_dart_sdk".insteadOf "https://github.com/CyJaySong/loongbird_dart_sdk"
-          fi
-          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$HOME/depot_tools"
-          echo "$HOME/depot_tools" >> "$GITHUB_PATH"
-
-      - name: gclient sync (minimal Linux host deps)
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        run: |
-          cat > .gclient <<'EOF'
-          solutions = [
-            {
-              "name": ".",
-              "url": "https://github.com/cyjaysong/loongbird_flutter.git",
-              "deps_file": "DEPS",
-              "managed": False,
-              "custom_vars": {
-                "download_android_deps": False,
-                "download_fuchsia_deps": False,
-                "download_emsdk": False,
-                "download_esbuild": False,
-                "download_jdk": False,
-                "download_dart_sdk": False,
-                "setup_githooks": False,
-              },
-            },
-          ]
-          EOF
-          gclient sync --no-history --shallow --delete_unversioned_trees
-
-      - name: Build Linux host_debug artifacts
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        run: |
-          python3 shorebird/ci/loongbird/run_gn.py
-          ninja -C engine/src/out/host_debug flutter/build/archives:artifacts
+          python3 shorebird/ci/loongbird/run_gn.py -- --runtime-mode=debug --unoptimized
+          ninja -C engine/src/out/host_debug_unopt flutter/build/archives:artifacts
 
       - name: Stage Linux host_debug artifacts
-        if: ${{ steps.check.outputs.skip != 'true' }}
         run: |
           python3 shorebird/ci/loongbird/upload_artifacts.py \
             --stage-dir staged_artifacts \
-            --map "engine/src/out/host_debug/zip_archives/linux-x64/artifacts.zip=flutter_infra_release/flutter/${ENGINE_REV}/linux-x64/artifacts.zip"
+            --map "engine/src/out/host_debug_unopt/zip_archives/linux-x64/artifacts.zip=flutter_infra_release/flutter/${ENGINE_REV}/linux-x64/artifacts.zip"
 
       - name: Upload GitHub Actions artifacts
-        if: ${{ steps.check.outputs.skip != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: loongbird-linux-host-debug-${{ env.ENGINE_REV }}
           path: staged_artifacts
           retention-days: 14
 
-      - name: Upload to Loongbird Gateway
-        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_gateway }}
-        env:
-          LOONGBIRD_GATEWAY_URL: ${{ inputs.gateway_url }}
-          LOONGBIRD_API_TOKEN: ${{ secrets.LOONGBIRD_API_TOKEN }}
-        run: |
-          EXTRA_FLAGS=""
-          if [ "${{ inputs.allow_413_fallback }}" = "true" ]; then
-            EXTRA_FLAGS="--allow-413-fallback"
-          fi
-          python3 shorebird/ci/loongbird/upload_artifacts.py \
-            --upload-dir staged_artifacts \
-            $EXTRA_FLAGS
-
-      - name: Publish to GitHub Release
-        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_github_release }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 shorebird/ci/loongbird/upload_artifacts.py \
-            --upload-dir staged_artifacts \
-            --upload-github-release \
-            --github-repo "${{ inputs.github_release_repo || github.repository }}" \
-            --engine-rev "$ENGINE_REV" \
-            --upstream-engine-rev "5a2a6a42cce67f965cf540fcecf616faca624aa1"
-
   linux-android-gen-snapshot:
-    if: ${{ !inputs.verify_only && (inputs.platforms == 'all' || inputs.platforms == 'linux') }}
+    if: ${{ !inputs.verify_only && inputs.build_linux_android_gen_snapshot && (inputs.platforms == 'all' || inputs.platforms == 'linux') }}
     runs-on: ubuntu-22.04
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - cpu: arm64
-            gn_cpu_flag: '--android-cpu=arm64'
-            out_dir: android_release_arm64
-            archive_subdir: android-arm64-release
-          - cpu: arm
-            gn_cpu_flag: ''
-            out_dir: android_release
-            archive_subdir: android-arm-release
-          - cpu: x64
-            gn_cpu_flag: '--android-cpu=x64'
-            out_dir: android_release_x64
-            archive_subdir: android-x64-release
-    name: '🐧 Linux x64 Android ${{ matrix.cpu }} gen_snapshot'
+    timeout-minutes: 120
+    name: '🐧 Linux x64 Android 3-ABI gen_snapshot (Standalone)'
     steps:
       - name: Checkout loongbird_flutter
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
 
-      - name: Check existing artifacts on gateway
-        id: check
-        env:
-          LOONGBIRD_GATEWAY_URL: ${{ inputs.gateway_url }}
-          LOONGBIRD_API_TOKEN: ${{ secrets.LOONGBIRD_API_TOKEN }}
-        run: |
-          ENGINE_REV="$(tr -d '[:space:]' < bin/internal/engine.version)"
-          echo "ENGINE_REV=$ENGINE_REV" >> "$GITHUB_ENV"
-          if [ "${{ inputs.skip_existing_builds }}" = "true" ] && [ -n "$LOONGBIRD_API_TOKEN" ]; then
-            if python3 shorebird/ci/loongbird/upload_artifacts.py \
-              --check-exists "flutter_infra_release/flutter/${ENGINE_REV}/${{ matrix.archive_subdir }}/linux-x64.zip"; then
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              echo "Linux Android ${{ matrix.cpu }} gen_snapshot already exists on gateway; skipping build."
-              exit 0
-            fi
-          fi
-          echo "skip=false" >> "$GITHUB_OUTPUT"
-
-      - name: Free runner disk space
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /opt/hostedtoolcache/CodeQL
-
-      - name: Configure git auth & depot_tools
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        env:
-          LOONGBIRD_GITHUB_TOKEN: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
-        run: |
-          if [ -n "$LOONGBIRD_GITHUB_TOKEN" ]; then
-            git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/cyjaysong/loongbird_dart_sdk".insteadOf "https://github.com/cyjaysong/loongbird_dart_sdk"
-            git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/CyJaySong/loongbird_dart_sdk".insteadOf "https://github.com/CyJaySong/loongbird_dart_sdk"
-          fi
-          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$HOME/depot_tools"
-          echo "$HOME/depot_tools" >> "$GITHUB_PATH"
-
-      - name: gclient sync (Android gen_snapshot deps)
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        run: |
-          cat > .gclient <<'EOF'
-          solutions = [
-            {
-              "name": ".",
-              "url": "https://github.com/cyjaysong/loongbird_flutter.git",
-              "deps_file": "DEPS",
-              "managed": False,
-              "custom_vars": {
-                "download_android_deps": True,
-                "download_fuchsia_deps": False,
-                "download_emsdk": False,
-                "download_esbuild": False,
-                "download_jdk": False,
-                "download_dart_sdk": False,
-                "setup_githooks": False,
-              },
-            },
-          ]
-          EOF
-          gclient sync --no-history --shallow --delete_unversioned_trees
-
-      - name: Build Android ${{ matrix.cpu }} Linux gen_snapshot
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        run: |
-          python3 shorebird/ci/loongbird/run_gn.py -- --android ${{ matrix.gn_cpu_flag }} --runtime-mode=release
-          ninja -C "engine/src/out/${{ matrix.out_dir }}" flutter/shell/platform/android:gen_snapshot
-
-      - name: Stage Linux Android gen_snapshot artifact
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        run: |
-          python3 shorebird/ci/loongbird/upload_artifacts.py \
-            --stage-dir staged_artifacts \
-            --map "engine/src/out/${{ matrix.out_dir }}/zip_archives/${{ matrix.archive_subdir }}/linux-x64.zip=flutter_infra_release/flutter/${ENGINE_REV}/${{ matrix.archive_subdir }}/linux-x64.zip"
-
-      - name: Upload GitHub Actions artifacts
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        uses: actions/upload-artifact@v4
+      - name: Setup engine build environment
+        uses: ./.github/actions/setup-engine-env
         with:
-          name: loongbird-linux-android-${{ matrix.cpu }}-${{ env.ENGINE_REV }}
-          path: staged_artifacts
+          github-token: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
+          free-disk-space: 'true'
+          apt-packages: ninja-build curl zip unzip
+
+      - name: Setup sccache build cache
+        uses: ./.github/actions/setup-build-cache
+        with:
+          cache-scope: linux-android-gen-snapshot
+          cache-size: '1G'
+          enable-rust-cache: 'false'
+
+      - name: Build Android 3-ABI Linux gen_snapshot
+        run: |
+          for spec in "arm64:--android-cpu=arm64:android_release_arm64:android-arm64-release" \
+                      "arm::android_release:android-arm-release" \
+                      "x64:--android-cpu=x64:android_release_x64:android-x64-release"; do
+            IFS=: read -r cpu gn_flag out_dir archive_subdir <<< "$spec"
+            python3 shorebird/ci/loongbird/run_gn.py -- --android --runtime-mode=release $gn_flag
+            ninja -C "engine/src/out/${out_dir}" flutter/shell/platform/android:gen_snapshot
+            python3 shorebird/ci/loongbird/upload_artifacts.py \
+              --stage-dir "staged_${cpu}" \
+              --map "engine/src/out/${out_dir}/zip_archives/${archive_subdir}/linux-x64.zip=flutter_infra_release/flutter/${ENGINE_REV}/${archive_subdir}/linux-x64.zip"
+          done
+
+      - name: Flush sccache stats
+        if: always()
+        uses: ./.github/actions/flush-sccache
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loongbird-linux-android-arm64-${{ env.ENGINE_REV }}
+          path: staged_arm64
           retention-days: 14
 
-      - name: Upload to Loongbird Gateway
-        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_gateway }}
-        env:
-          LOONGBIRD_GATEWAY_URL: ${{ inputs.gateway_url }}
-          LOONGBIRD_API_TOKEN: ${{ secrets.LOONGBIRD_API_TOKEN }}
-        run: |
-          python3 shorebird/ci/loongbird/upload_artifacts.py \
-            --upload-dir staged_artifacts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loongbird-linux-android-arm-${{ env.ENGINE_REV }}
+          path: staged_arm
+          retention-days: 14
 
-      - name: Publish to GitHub Release
-        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_github_release }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 shorebird/ci/loongbird/upload_artifacts.py \
-            --upload-dir staged_artifacts \
-            --upload-github-release \
-            --github-repo "${{ inputs.github_release_repo || github.repository }}" \
-            --engine-rev "$ENGINE_REV" \
-            --upstream-engine-rev "5a2a6a42cce67f965cf540fcecf616faca624aa1"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loongbird-linux-android-x64-${{ env.ENGINE_REV }}
+          path: staged_x64
+          retention-days: 14
 
   # ==========================================================================
   # WINDOWS x64 SHARDS
@@ -508,7 +283,7 @@ jobs:
   windows-host-release:
     if: ${{ !inputs.verify_only && (inputs.platforms == 'all' || inputs.platforms == 'windows') }}
     runs-on: windows-2022
-    timeout-minutes: 240
+    timeout-minutes: 210
     name: '🪟 Windows x64 Host Release (Dart SDK + Flutter DLL + patch.exe)'
     env:
       DEPOT_TOOLS_WIN_TOOLCHAIN: '0'
@@ -530,95 +305,39 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Check existing artifacts on gateway
-        id: check
-        shell: pwsh
-        env:
-          LOONGBIRD_GATEWAY_URL: ${{ inputs.gateway_url }}
-          LOONGBIRD_API_TOKEN: ${{ secrets.LOONGBIRD_API_TOKEN }}
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $false
-          $engineRev = (Get-Content -Raw bin/internal/engine.version).Trim()
-          "ENGINE_REV=$engineRev" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          if ("${{ inputs.skip_existing_builds }}" -eq "true" -and $env:LOONGBIRD_API_TOKEN) {
-            python shorebird/ci/loongbird/upload_artifacts.py `
-              --check-exists "flutter_infra_release/flutter/$engineRev/dart-sdk-windows-x64.zip" `
-              --check-exists "flutter_infra_release/flutter/$engineRev/windows-x64-release/windows-x64-flutter.zip" `
-              --check-exists "shorebird/$engineRev/patch-windows-x64.zip"
-            if ($LASTEXITCODE -eq 0) {
-              "skip=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-              Write-Host "All Windows host_release artifacts already exist on gateway; skipping build."
-              exit 0
-            }
-          }
-          "skip=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          exit 0
+      - name: Setup engine build environment
+        uses: ./.github/actions/setup-engine-env
+        with:
+          github-token: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
+          free-disk-space: 'true'
+          rust-target: x86_64-pc-windows-msvc
 
-      - name: Free runner disk space
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        shell: pwsh
-        run: |
-          Get-PSDrive -PSProvider FileSystem
-          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "C:\Android", "C:\ghcup", "C:\hostedtoolcache\windows\CodeQL"
-          Get-PSDrive -PSProvider FileSystem
-
-      - name: Configure git auth, Rust target & depot_tools
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        shell: pwsh
-        env:
-          LOONGBIRD_GITHUB_TOKEN: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
-        run: |
-          if ($env:LOONGBIRD_GITHUB_TOKEN) {
-            git config --global "url.https://x-access-token:$($env:LOONGBIRD_GITHUB_TOKEN)@github.com/cyjaysong/loongbird_dart_sdk.insteadOf" "https://github.com/cyjaysong/loongbird_dart_sdk"
-            git config --global "url.https://x-access-token:$($env:LOONGBIRD_GITHUB_TOKEN)@github.com/CyJaySong/loongbird_dart_sdk.insteadOf" "https://github.com/CyJaySong/loongbird_dart_sdk"
-          }
-          rustup target add x86_64-pc-windows-msvc
-          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git C:\depot_tools
-          "C:\depot_tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
-      - name: gclient sync (minimal Windows host deps)
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        shell: pwsh
-        run: |
-          @'
-          solutions = [
-            {
-              "name": ".",
-              "url": "https://github.com/cyjaysong/loongbird_flutter.git",
-              "deps_file": "DEPS",
-              "managed": False,
-              "custom_vars": {
-                "download_android_deps": False,
-                "download_fuchsia_deps": False,
-                "download_emsdk": False,
-                "download_esbuild": False,
-                "download_jdk": False,
-                "download_dart_sdk": False,
-                "setup_githooks": False,
-              },
-            },
-          ]
-          '@ | Set-Content -Path .gclient -Encoding ascii
-          gclient.bat sync --no-history --shallow --delete_unversioned_trees
+      - name: Setup sccache & Rust build caches
+        uses: ./.github/actions/setup-build-cache
+        with:
+          cache-scope: windows-x64-release
+          cache-size: '2G'
 
       - name: Build Windows host_release (dart_sdk + windows_flutter) & patch.exe
-        if: ${{ steps.check.outputs.skip != 'true' }}
         shell: pwsh
         run: |
-          Write-Host "Building Windows host_release for ENGINE_REV=$env:ENGINE_REV"
-
+          $PSNativeCommandUseErrorActionPreference = $true
           cargo build --release --manifest-path engine/src/flutter/third_party/updater/patch/Cargo.toml
 
-          python3 shorebird/ci/loongbird/run_gn.py -- --runtime-mode=release
+          python shorebird/ci/loongbird/run_gn.py -- --runtime-mode=release
           ninja -C engine/src/out/host_release `
             dart_sdk `
             flutter/build/archives:windows_flutter
 
+      - name: Flush sccache stats
+        if: always()
+        uses: ./.github/actions/flush-sccache
+
       - name: Package & stage Windows host_release artifacts
-        if: ${{ steps.check.outputs.skip != 'true' }}
         shell: pwsh
         run: |
-          python3 shorebird/ci/loongbird/upload_artifacts.py `
+          $PSNativeCommandUseErrorActionPreference = $true
+          python shorebird/ci/loongbird/upload_artifacts.py `
             --zip-dir "engine/src/out/host_release/dart-sdk=staged_tmp/dart-sdk-windows-x64.zip:dart-sdk" `
             --zip-file "engine/src/flutter/third_party/updater/target/release/patch.exe=staged_tmp/patch-windows-x64.zip:patch.exe" `
             --stage-dir staged_artifacts `
@@ -627,33 +346,19 @@ jobs:
             --map "staged_tmp/patch-windows-x64.zip=shorebird/$env:ENGINE_REV/patch-windows-x64.zip"
 
       - name: Upload GitHub Actions artifacts
-        if: ${{ steps.check.outputs.skip != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: loongbird-windows-host-release-${{ env.ENGINE_REV }}
           path: staged_artifacts
           retention-days: 14
 
-      - name: Upload to Loongbird Gateway
-        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_gateway }}
-        shell: pwsh
-        env:
-          LOONGBIRD_GATEWAY_URL: ${{ inputs.gateway_url }}
-          LOONGBIRD_API_TOKEN: ${{ secrets.LOONGBIRD_API_TOKEN }}
-        run: |
-          $extra = @()
-          if ("${{ inputs.allow_413_fallback }}" -eq "true") {
-            $extra += "--allow-413-fallback"
-          }
-          python3 shorebird/ci/loongbird/upload_artifacts.py --upload-dir staged_artifacts @extra
-
       - name: Publish to GitHub Release
-        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_github_release }}
+        if: ${{ inputs.upload_to_github_release }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 shorebird/ci/loongbird/upload_artifacts.py `
+          python shorebird/ci/loongbird/upload_artifacts.py `
             --upload-dir staged_artifacts `
             --upload-github-release `
             --github-repo "${{ inputs.github_release_repo || github.repository }}" `
@@ -685,143 +390,39 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Check existing artifacts on gateway
-        id: check
-        shell: pwsh
-        env:
-          LOONGBIRD_GATEWAY_URL: ${{ inputs.gateway_url }}
-          LOONGBIRD_API_TOKEN: ${{ secrets.LOONGBIRD_API_TOKEN }}
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $false
-          $engineRev = (Get-Content -Raw bin/internal/engine.version).Trim()
-          "ENGINE_REV=$engineRev" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          if ("${{ inputs.skip_existing_builds }}" -eq "true" -and $env:LOONGBIRD_API_TOKEN) {
-            python shorebird/ci/loongbird/upload_artifacts.py `
-              --check-exists "flutter_infra_release/flutter/$engineRev/windows-x64/artifacts.zip"
-            if ($LASTEXITCODE -eq 0) {
-              "skip=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-              Write-Host "Windows host_debug artifact already exists on gateway; skipping build."
-              exit 0
-            }
-          }
-          "skip=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          exit 0
+      - name: Setup engine build environment
+        uses: ./.github/actions/setup-engine-env
+        with:
+          github-token: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
+          free-disk-space: 'true'
 
-      - name: Free runner disk space
-        if: ${{ steps.check.outputs.skip != 'true' }}
+      - name: Build Windows host_debug artifacts.zip
         shell: pwsh
         run: |
-          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "C:\Android", "C:\ghcup", "C:\hostedtoolcache\windows\CodeQL"
-
-      - name: Configure git auth, Rust target & depot_tools
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        shell: pwsh
-        env:
-          LOONGBIRD_GITHUB_TOKEN: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
-        run: |
-          if ($env:LOONGBIRD_GITHUB_TOKEN) {
-            git config --global "url.https://x-access-token:$($env:LOONGBIRD_GITHUB_TOKEN)@github.com/cyjaysong/loongbird_dart_sdk.insteadOf" "https://github.com/cyjaysong/loongbird_dart_sdk"
-            git config --global "url.https://x-access-token:$($env:LOONGBIRD_GITHUB_TOKEN)@github.com/CyJaySong/loongbird_dart_sdk.insteadOf" "https://github.com/CyJaySong/loongbird_dart_sdk"
-          }
-          rustup target add x86_64-pc-windows-msvc
-          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git C:\depot_tools
-          "C:\depot_tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
-      - name: gclient sync (minimal Windows host deps)
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        shell: pwsh
-        run: |
-          @'
-          solutions = [
-            {
-              "name": ".",
-              "url": "https://github.com/cyjaysong/loongbird_flutter.git",
-              "deps_file": "DEPS",
-              "managed": False,
-              "custom_vars": {
-                "download_android_deps": False,
-                "download_fuchsia_deps": False,
-                "download_emsdk": False,
-                "download_esbuild": False,
-                "download_jdk": False,
-                "download_dart_sdk": False,
-                "setup_githooks": False,
-              },
-            },
-          ]
-          '@ | Set-Content -Path .gclient -Encoding ascii
-          gclient.bat sync --no-history --shallow --delete_unversioned_trees
-
-      - name: Build Windows host_debug artifacts
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        shell: pwsh
-        run: |
-          python3 shorebird/ci/loongbird/run_gn.py
-          ninja -C engine/src/out/host_debug flutter/build/archives:artifacts
+          $PSNativeCommandUseErrorActionPreference = $true
+          python shorebird/ci/loongbird/run_gn.py -- --runtime-mode=debug --unoptimized
+          ninja -C engine/src/out/host_debug_unopt flutter/build/archives:artifacts
 
       - name: Stage Windows host_debug artifacts
-        if: ${{ steps.check.outputs.skip != 'true' }}
         shell: pwsh
         run: |
-          python3 shorebird/ci/loongbird/upload_artifacts.py `
+          python shorebird/ci/loongbird/upload_artifacts.py `
             --stage-dir staged_artifacts `
-            --map "engine/src/out/host_debug/zip_archives/windows-x64/artifacts.zip=flutter_infra_release/flutter/$env:ENGINE_REV/windows-x64/artifacts.zip"
+            --map "engine/src/out/host_debug_unopt/zip_archives/windows-x64/artifacts.zip=flutter_infra_release/flutter/$env:ENGINE_REV/windows-x64/artifacts.zip"
 
       - name: Upload GitHub Actions artifacts
-        if: ${{ steps.check.outputs.skip != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: loongbird-windows-host-debug-${{ env.ENGINE_REV }}
           path: staged_artifacts
           retention-days: 14
 
-      - name: Upload to Loongbird Gateway
-        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_gateway }}
-        shell: pwsh
-        env:
-          LOONGBIRD_GATEWAY_URL: ${{ inputs.gateway_url }}
-          LOONGBIRD_API_TOKEN: ${{ secrets.LOONGBIRD_API_TOKEN }}
-        run: |
-          $extra = @()
-          if ("${{ inputs.allow_413_fallback }}" -eq "true") {
-            $extra += "--allow-413-fallback"
-          }
-          python3 shorebird/ci/loongbird/upload_artifacts.py --upload-dir staged_artifacts @extra
-
-      - name: Publish to GitHub Release
-        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_github_release }}
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 shorebird/ci/loongbird/upload_artifacts.py `
-            --upload-dir staged_artifacts `
-            --upload-github-release `
-            --github-repo "${{ inputs.github_release_repo || github.repository }}" `
-            --engine-rev "$env:ENGINE_REV" `
-            --upstream-engine-rev "5a2a6a42cce67f965cf540fcecf616faca624aa1"
-
+  # Merged single Windows x64 Android 3-ABI gen_snapshot job (shared sync + sccache)
   windows-android-gen-snapshot:
     if: ${{ !inputs.verify_only && (inputs.platforms == 'all' || inputs.platforms == 'windows') }}
     runs-on: windows-2022
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - cpu: arm64
-            gn_cpu_flag: '--android-cpu=arm64'
-            out_dir: android_release_arm64
-            archive_subdir: android-arm64-release
-          - cpu: arm
-            gn_cpu_flag: ''
-            out_dir: android_release
-            archive_subdir: android-arm-release
-          - cpu: x64
-            gn_cpu_flag: '--android-cpu=x64'
-            out_dir: android_release_x64
-            archive_subdir: android-x64-release
-    name: '🪟 Windows x64 Android ${{ matrix.cpu }} gen_snapshot'
+    timeout-minutes: 150
+    name: '🪟 Windows x64 Android 3-ABI gen_snapshot (arm64 + arm + x64)'
     env:
       DEPOT_TOOLS_WIN_TOOLCHAIN: '0'
       GYP_MSVS_VERSION: '2022'
@@ -842,123 +443,78 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Check existing artifacts on gateway
-        id: check
-        shell: pwsh
-        env:
-          LOONGBIRD_GATEWAY_URL: ${{ inputs.gateway_url }}
-          LOONGBIRD_API_TOKEN: ${{ secrets.LOONGBIRD_API_TOKEN }}
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $false
-          $engineRev = (Get-Content -Raw bin/internal/engine.version).Trim()
-          "ENGINE_REV=$engineRev" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          if ("${{ inputs.skip_existing_builds }}" -eq "true" -and $env:LOONGBIRD_API_TOKEN) {
-            python shorebird/ci/loongbird/upload_artifacts.py `
-              --check-exists "flutter_infra_release/flutter/$engineRev/${{ matrix.archive_subdir }}/windows-x64.zip"
-            if ($LASTEXITCODE -eq 0) {
-              "skip=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-              Write-Host "Windows Android ${{ matrix.cpu }} gen_snapshot already exists on gateway; skipping build."
-              exit 0
-            }
-          }
-          "skip=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          exit 0
-
-      - name: Free runner disk space
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        shell: pwsh
-        run: |
-          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "C:\Android", "C:\ghcup", "C:\hostedtoolcache\windows\CodeQL"
-
-      - name: Configure git auth & depot_tools
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        shell: pwsh
-        env:
-          LOONGBIRD_GITHUB_TOKEN: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
-        run: |
-          if ($env:LOONGBIRD_GITHUB_TOKEN) {
-            git config --global "url.https://x-access-token:$($env:LOONGBIRD_GITHUB_TOKEN)@github.com/cyjaysong/loongbird_dart_sdk.insteadOf" "https://github.com/cyjaysong/loongbird_dart_sdk"
-            git config --global "url.https://x-access-token:$($env:LOONGBIRD_GITHUB_TOKEN)@github.com/CyJaySong/loongbird_dart_sdk.insteadOf" "https://github.com/CyJaySong/loongbird_dart_sdk"
-          }
-          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git C:\depot_tools
-          "C:\depot_tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
-      - name: gclient sync (minimal Windows deps)
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        shell: pwsh
-        run: |
-          @'
-          solutions = [
-            {
-              "name": ".",
-              "url": "https://github.com/cyjaysong/loongbird_flutter.git",
-              "deps_file": "DEPS",
-              "managed": False,
-              "custom_vars": {
-                "download_android_deps": False,
-                "download_fuchsia_deps": False,
-                "download_emsdk": False,
-                "download_esbuild": False,
-                "download_jdk": False,
-                "download_dart_sdk": False,
-                "setup_githooks": False,
-              },
-            },
-          ]
-          '@ | Set-Content -Path .gclient -Encoding ascii
-          gclient.bat sync --no-history --shallow --delete_unversioned_trees
-
-      - name: Build Android ${{ matrix.cpu }} Windows gen_snapshot + analyze_snapshot
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        shell: pwsh
-        run: |
-          $gnFlags = @('--android', '--runtime-mode=release')
-          if ("${{ matrix.gn_cpu_flag }}") {
-            $gnFlags += "${{ matrix.gn_cpu_flag }}"
-          }
-          python3 shorebird/ci/loongbird/run_gn.py -- @gnFlags
-          ninja -C "engine/src/out/${{ matrix.out_dir }}" flutter/build/archives:archive_win_gen_snapshot
-
-      - name: Stage Windows Android gen_snapshot artifact
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        shell: pwsh
-        run: |
-          python3 shorebird/ci/loongbird/upload_artifacts.py `
-            --stage-dir staged_artifacts `
-            --map "engine/src/out/${{ matrix.out_dir }}/zip_archives/${{ matrix.archive_subdir }}/windows-x64.zip=flutter_infra_release/flutter/$env:ENGINE_REV/${{ matrix.archive_subdir }}/windows-x64.zip"
-
-      - name: Upload GitHub Actions artifacts
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        uses: actions/upload-artifact@v4
+      - name: Setup engine build environment
+        uses: ./.github/actions/setup-engine-env
         with:
-          name: loongbird-windows-android-${{ matrix.cpu }}-${{ env.ENGINE_REV }}
-          path: staged_artifacts
+          github-token: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
+          free-disk-space: 'true'
+
+      - name: Setup sccache build cache
+        uses: ./.github/actions/setup-build-cache
+        with:
+          cache-scope: windows-android-gen-snapshot
+          cache-size: '1200M'
+          enable-rust-cache: 'false'
+
+      - name: Build Android arm64, arm & x64 Windows gen_snapshot + analyze_snapshot
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $specs = @(
+            @{ cpu = 'arm64'; gnFlag = '--android-cpu=arm64'; outDir = 'android_release_arm64'; subdir = 'android-arm64-release' },
+            @{ cpu = 'arm';   gnFlag = '';                    outDir = 'android_release';       subdir = 'android-arm-release' },
+            @{ cpu = 'x64';   gnFlag = '--android-cpu=x64';   outDir = 'android_release_x64';   subdir = 'android-x64-release' }
+          )
+          foreach ($s in $specs) {
+            Write-Host "=== Building Windows Android $($s.cpu) gen_snapshot ==="
+            $gnFlags = @('--android', '--runtime-mode=release')
+            if ($s.gnFlag) { $gnFlags += $s.gnFlag }
+            python shorebird/ci/loongbird/run_gn.py -- @gnFlags
+            ninja -C "engine/src/out/$($s.outDir)" flutter/build/archives:archive_win_gen_snapshot
+            python shorebird/ci/loongbird/upload_artifacts.py `
+              --stage-dir "staged_$($s.cpu)" `
+              --map "engine/src/out/$($s.outDir)/zip_archives/$($s.subdir)/windows-x64.zip=flutter_infra_release/flutter/$env:ENGINE_REV/$($s.subdir)/windows-x64.zip"
+          }
+
+      - name: Flush sccache stats
+        if: always()
+        uses: ./.github/actions/flush-sccache
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loongbird-windows-android-arm64-${{ env.ENGINE_REV }}
+          path: staged_arm64
           retention-days: 14
 
-      - name: Upload to Loongbird Gateway
-        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_gateway }}
-        shell: pwsh
-        env:
-          LOONGBIRD_GATEWAY_URL: ${{ inputs.gateway_url }}
-          LOONGBIRD_API_TOKEN: ${{ secrets.LOONGBIRD_API_TOKEN }}
-        run: |
-          python3 shorebird/ci/loongbird/upload_artifacts.py --upload-dir staged_artifacts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loongbird-windows-android-arm-${{ env.ENGINE_REV }}
+          path: staged_arm
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loongbird-windows-android-x64-${{ env.ENGINE_REV }}
+          path: staged_x64
+          retention-days: 14
 
       - name: Publish to GitHub Release
-        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_github_release }}
+        if: ${{ inputs.upload_to_github_release }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 shorebird/ci/loongbird/upload_artifacts.py `
-            --upload-dir staged_artifacts `
-            --upload-github-release `
-            --github-repo "${{ inputs.github_release_repo || github.repository }}" `
-            --engine-rev "$env:ENGINE_REV" `
-            --upstream-engine-rev "5a2a6a42cce67f965cf540fcecf616faca624aa1"
+          foreach ($cpu in @('arm64', 'arm', 'x64')) {
+            python shorebird/ci/loongbird/upload_artifacts.py `
+              --upload-dir "staged_$cpu" `
+              --upload-github-release `
+              --github-repo "${{ inputs.github_release_repo || github.repository }}" `
+              --engine-rev "$env:ENGINE_REV" `
+              --upstream-engine-rev "5a2a6a42cce67f965cf540fcecf616faca624aa1"
+          }
 
   # ==========================================================================
-  # PURE-ENGINE FUNCTIONAL VERIFICATION (ZERO CLI / ZERO EXTERNAL GATEWAY)
+  # PURE-ENGINE FUNCTIONAL VERIFICATION (x64)
   # ==========================================================================
 
   verify-linux:
@@ -972,7 +528,7 @@ jobs:
           (
             needs.linux-host-release.result == 'success' &&
             (!inputs.build_host_debug || needs.linux-host-debug.result == 'success') &&
-            needs.linux-android-gen-snapshot.result == 'success'
+            (!inputs.build_linux_android_gen_snapshot || needs.linux-android-gen-snapshot.result == 'success')
           )
         )
       }}
@@ -1003,7 +559,10 @@ jobs:
           ENGINE_REV="$(tr -d '[:space:]' < bin/internal/engine.version)"
           EXTRA_ARGS=""
           if [ "${{ inputs.build_host_debug }}" = "true" ]; then
-            EXTRA_ARGS="--include-host-debug"
+            EXTRA_ARGS="$EXTRA_ARGS --include-host-debug"
+          fi
+          if [ "${{ inputs.build_linux_android_gen_snapshot }}" != "true" ]; then
+            EXTRA_ARGS="$EXTRA_ARGS --skip-android-gen-snapshot"
           fi
           python3 shorebird/ci/loongbird/fetch_gha_artifacts.py \
             --platform linux \
@@ -1014,11 +573,16 @@ jobs:
       - name: Run 4-stage Linux pure-engine functional verification
         run: |
           ENGINE_REV="$(tr -d '[:space:]' < bin/internal/engine.version)"
+          EXTRA_ARGS=""
+          if [ "${{ inputs.build_linux_android_gen_snapshot }}" != "true" ]; then
+            EXTRA_ARGS="--skip-android-gen-snapshot"
+          fi
           python3 shorebird/ci/loongbird/verify_engine.py \
             --platform linux \
             --artifacts-dir staged_artifacts \
             --flutter-root "$PWD" \
-            --engine-rev "$ENGINE_REV"
+            --engine-rev "$ENGINE_REV" \
+            $EXTRA_ARGS
 
   verify-windows:
     if: >-
@@ -1097,7 +661,7 @@ jobs:
   linux-arm64-host-release:
     if: ${{ !inputs.verify_only && (inputs.platforms == 'all' || inputs.platforms == 'arm64' || inputs.platforms == 'linux-arm64') }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 180
+    timeout-minutes: 150
     name: '🐧 Linux ARM64 Host Release (Dart SDK + GTK + patch)'
     steps:
       - name: Checkout loongbird_flutter
@@ -1105,87 +669,22 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Check existing artifacts on gateway
-        id: check
-        env:
-          LOONGBIRD_GATEWAY_URL: ${{ inputs.gateway_url }}
-          LOONGBIRD_API_TOKEN: ${{ secrets.LOONGBIRD_API_TOKEN }}
-        run: |
-          ENGINE_REV="$(tr -d '[:space:]' < bin/internal/engine.version)"
-          echo "ENGINE_REV=$ENGINE_REV" >> "$GITHUB_ENV"
-          if [ "${{ inputs.skip_existing_builds }}" = "true" ] && [ -n "$LOONGBIRD_API_TOKEN" ]; then
-            if python3 shorebird/ci/loongbird/upload_artifacts.py \
-              --check-exists "flutter_infra_release/flutter/${ENGINE_REV}/dart-sdk-linux-arm64.zip" \
-              --check-exists "flutter_infra_release/flutter/${ENGINE_REV}/linux-arm64-release/linux-arm64-flutter-gtk.zip" \
-              --check-exists "shorebird/${ENGINE_REV}/patch-linux-arm64.zip"; then
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              echo "All Linux ARM64 host_release artifacts already exist on gateway; skipping build."
-              exit 0
-            fi
-          fi
-          echo "skip=false" >> "$GITHUB_OUTPUT"
+      - name: Setup engine build environment
+        uses: ./.github/actions/setup-engine-env
+        with:
+          github-token: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
+          free-disk-space: 'true'
+          apt-packages: libgtk-3-dev libfreetype6-dev pkg-config ninja-build curl zip unzip build-essential
+          rust-target: aarch64-unknown-linux-gnu
 
-      - name: Free runner disk space
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        run: |
-          df -h
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /opt/hostedtoolcache/CodeQL
-          df -h
-
-      - name: Install Linux ARM64 build dependencies & Rust target
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-3-dev libfreetype6-dev pkg-config ninja-build curl zip unzip build-essential
-          if ! command -v rustup >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
-            export PATH="$HOME/.cargo/bin:$PATH"
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          fi
-          rustup target add aarch64-unknown-linux-gnu
-
-      - name: Configure git auth & depot_tools
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        env:
-          LOONGBIRD_GITHUB_TOKEN: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
-        run: |
-          if [ -n "$LOONGBIRD_GITHUB_TOKEN" ]; then
-            git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/cyjaysong/loongbird_dart_sdk".insteadOf "https://github.com/cyjaysong/loongbird_dart_sdk"
-            git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/CyJaySong/loongbird_dart_sdk".insteadOf "https://github.com/CyJaySong/loongbird_dart_sdk"
-          fi
-          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$HOME/depot_tools"
-          echo "$HOME/depot_tools" >> "$GITHUB_PATH"
-
-      - name: gclient sync (minimal Linux ARM64 host deps)
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        run: |
-          cat > .gclient <<'EOF'
-          solutions = [
-            {
-              "name": ".",
-              "url": "https://github.com/cyjaysong/loongbird_flutter.git",
-              "deps_file": "DEPS",
-              "managed": False,
-              "custom_vars": {
-                "download_android_deps": False,
-                "download_fuchsia_deps": False,
-                "download_emsdk": False,
-                "download_esbuild": False,
-                "download_jdk": False,
-                "download_dart_sdk": False,
-                "setup_githooks": False,
-              },
-            },
-          ]
-          EOF
-          gclient sync --no-history --shallow --delete_unversioned_trees
+      - name: Setup sccache & Rust build caches
+        uses: ./.github/actions/setup-build-cache
+        with:
+          cache-scope: linux-arm64-release
+          cache-size: '2G'
 
       - name: Build Linux ARM64 host_release (dart_sdk + flutter_gtk) & patch CLI
-        if: ${{ steps.check.outputs.skip != 'true' }}
         run: |
-          echo "Building Linux ARM64 host_release for ENGINE_REV=$ENGINE_REV"
-
           cargo build --release --target aarch64-unknown-linux-gnu --manifest-path engine/src/flutter/third_party/updater/patch/Cargo.toml
 
           python3 shorebird/ci/loongbird/run_gn.py -- --runtime-mode=release --target-os=linux --linux-cpu=arm64
@@ -1193,8 +692,11 @@ jobs:
             dart_sdk \
             flutter/shell/platform/linux:flutter_gtk
 
+      - name: Flush sccache stats
+        if: always()
+        uses: ./.github/actions/flush-sccache
+
       - name: Package & stage Linux ARM64 host_release artifacts
-        if: ${{ steps.check.outputs.skip != 'true' }}
         run: |
           python3 shorebird/ci/loongbird/upload_artifacts.py \
             --zip-dir "engine/src/out/linux_release_arm64/dart-sdk=staged_tmp/dart-sdk-linux-arm64.zip:dart-sdk" \
@@ -1205,29 +707,14 @@ jobs:
             --map "staged_tmp/patch-linux-arm64.zip=shorebird/${ENGINE_REV}/patch-linux-arm64.zip"
 
       - name: Upload GitHub Actions artifacts
-        if: ${{ steps.check.outputs.skip != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: loongbird-linux-arm64-host-release-${{ env.ENGINE_REV }}
           path: staged_artifacts
           retention-days: 14
 
-      - name: Upload to Loongbird Gateway
-        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_gateway }}
-        env:
-          LOONGBIRD_GATEWAY_URL: ${{ inputs.gateway_url }}
-          LOONGBIRD_API_TOKEN: ${{ secrets.LOONGBIRD_API_TOKEN }}
-        run: |
-          EXTRA_FLAGS=""
-          if [ "${{ inputs.allow_413_fallback }}" = "true" ]; then
-            EXTRA_FLAGS="--allow-413-fallback"
-          fi
-          python3 shorebird/ci/loongbird/upload_artifacts.py \
-            --upload-dir staged_artifacts \
-            $EXTRA_FLAGS
-
       - name: Publish to GitHub Release
-        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_github_release }}
+        if: ${{ inputs.upload_to_github_release }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -1249,136 +736,40 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Check existing artifacts on gateway
-        id: check
-        env:
-          LOONGBIRD_GATEWAY_URL: ${{ inputs.gateway_url }}
-          LOONGBIRD_API_TOKEN: ${{ secrets.LOONGBIRD_API_TOKEN }}
-        run: |
-          ENGINE_REV="$(tr -d '[:space:]' < bin/internal/engine.version)"
-          echo "ENGINE_REV=$ENGINE_REV" >> "$GITHUB_ENV"
-          if [ "${{ inputs.skip_existing_builds }}" = "true" ] && [ -n "$LOONGBIRD_API_TOKEN" ]; then
-            if python3 shorebird/ci/loongbird/upload_artifacts.py \
-              --check-exists "flutter_infra_release/flutter/${ENGINE_REV}/linux-arm64/artifacts.zip"; then
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              echo "Linux ARM64 host_debug artifact already exists on gateway; skipping build."
-              exit 0
-            fi
-          fi
-          echo "skip=false" >> "$GITHUB_OUTPUT"
+      - name: Setup engine build environment
+        uses: ./.github/actions/setup-engine-env
+        with:
+          github-token: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
+          free-disk-space: 'true'
+          apt-packages: libgtk-3-dev libfreetype6-dev pkg-config ninja-build curl zip unzip build-essential
 
-      - name: Free runner disk space
-        if: ${{ steps.check.outputs.skip != 'true' }}
+      - name: Build Linux ARM64 host_debug artifacts.zip
         run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /opt/hostedtoolcache/CodeQL
-
-      - name: Install Linux ARM64 build dependencies & Rust target
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-3-dev libfreetype6-dev pkg-config ninja-build curl zip unzip build-essential
-          if ! command -v rustup >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
-            export PATH="$HOME/.cargo/bin:$PATH"
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          fi
-          rustup target add aarch64-unknown-linux-gnu
-
-      - name: Configure git auth & depot_tools
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        env:
-          LOONGBIRD_GITHUB_TOKEN: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
-        run: |
-          if [ -n "$LOONGBIRD_GITHUB_TOKEN" ]; then
-            git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/cyjaysong/loongbird_dart_sdk".insteadOf "https://github.com/cyjaysong/loongbird_dart_sdk"
-            git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/CyJaySong/loongbird_dart_sdk".insteadOf "https://github.com/CyJaySong/loongbird_dart_sdk"
-          fi
-          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$HOME/depot_tools"
-          echo "$HOME/depot_tools" >> "$GITHUB_PATH"
-
-      - name: gclient sync (minimal Linux ARM64 host deps)
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        run: |
-          cat > .gclient <<'EOF'
-          solutions = [
-            {
-              "name": ".",
-              "url": "https://github.com/cyjaysong/loongbird_flutter.git",
-              "deps_file": "DEPS",
-              "managed": False,
-              "custom_vars": {
-                "download_android_deps": False,
-                "download_fuchsia_deps": False,
-                "download_emsdk": False,
-                "download_esbuild": False,
-                "download_jdk": False,
-                "download_dart_sdk": False,
-                "setup_githooks": False,
-              },
-            },
-          ]
-          EOF
-          gclient sync --no-history --shallow --delete_unversioned_trees
-
-      - name: Build Linux ARM64 host_debug artifacts
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        run: |
-          python3 shorebird/ci/loongbird/run_gn.py -- --target-os=linux --linux-cpu=arm64
-          ninja -C engine/src/out/linux_debug_arm64 flutter/build/archives:artifacts
+          python3 shorebird/ci/loongbird/run_gn.py -- --runtime-mode=debug --unoptimized --target-os=linux --linux-cpu=arm64
+          ninja -C engine/src/out/linux_debug_unopt_arm64 flutter/build/archives:artifacts
 
       - name: Stage Linux ARM64 host_debug artifacts
-        if: ${{ steps.check.outputs.skip != 'true' }}
         run: |
           python3 shorebird/ci/loongbird/upload_artifacts.py \
             --stage-dir staged_artifacts \
-            --map "engine/src/out/linux_debug_arm64/zip_archives/linux-arm64/artifacts.zip=flutter_infra_release/flutter/${ENGINE_REV}/linux-arm64/artifacts.zip"
+            --map "engine/src/out/linux_debug_unopt_arm64/zip_archives/linux-arm64/artifacts.zip=flutter_infra_release/flutter/${ENGINE_REV}/linux-arm64/artifacts.zip"
 
       - name: Upload GitHub Actions artifacts
-        if: ${{ steps.check.outputs.skip != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: loongbird-linux-arm64-host-debug-${{ env.ENGINE_REV }}
           path: staged_artifacts
           retention-days: 14
 
-      - name: Upload to Loongbird Gateway
-        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_gateway }}
-        env:
-          LOONGBIRD_GATEWAY_URL: ${{ inputs.gateway_url }}
-          LOONGBIRD_API_TOKEN: ${{ secrets.LOONGBIRD_API_TOKEN }}
-        run: |
-          EXTRA_FLAGS=""
-          if [ "${{ inputs.allow_413_fallback }}" = "true" ]; then
-            EXTRA_FLAGS="--allow-413-fallback"
-          fi
-          python3 shorebird/ci/loongbird/upload_artifacts.py \
-            --upload-dir staged_artifacts \
-            $EXTRA_FLAGS
-
-      - name: Publish to GitHub Release
-        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_github_release }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 shorebird/ci/loongbird/upload_artifacts.py \
-            --upload-dir staged_artifacts \
-            --upload-github-release \
-            --github-repo "${{ inputs.github_release_repo || github.repository }}" \
-            --engine-rev "$ENGINE_REV" \
-            --upstream-engine-rev "5a2a6a42cce67f965cf540fcecf616faca624aa1"
-
   # ==========================================================================
-  # WINDOWS ARM64 SHARDS (Cross-compiled on windows-2022, matching upstream)
+  # WINDOWS ARM64 SHARDS (Native windows-11-arm with /Z7 + ccache 4.x)
   # ==========================================================================
 
   windows-arm64-host-release:
     if: ${{ !inputs.verify_only && (inputs.platforms == 'all' || inputs.platforms == 'arm64' || inputs.platforms == 'windows-arm64') }}
-    # 原生 windows-11-arm 构建：Windows ARM64 的 AOT 预编译快照在 x64 宿主交叉编译下会崩溃，
-    # 官方 windows_arm_host_engine 同样是原生 ARM64 宿主构建。
     runs-on: windows-11-arm
-    timeout-minutes: 330
-    name: '🪟 Windows ARM64 Host Release (Dart SDK + Flutter DLL + patch.exe)'
+    timeout-minutes: 240
+    name: '🪟 Windows ARM64 Host Release (Native windows-11-arm + /Z7 + ccache)'
     env:
       DEPOT_TOOLS_WIN_TOOLCHAIN: '0'
       GYP_MSVS_VERSION: '2026'
@@ -1399,52 +790,12 @@ jobs:
         with:
           python-version: '3.13'
 
-      - name: Check existing artifacts on gateway
-        id: check
-        shell: pwsh
-        env:
-          LOONGBIRD_GATEWAY_URL: ${{ inputs.gateway_url }}
-          LOONGBIRD_API_TOKEN: ${{ secrets.LOONGBIRD_API_TOKEN }}
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $false
-          $engineRev = (Get-Content -Raw bin/internal/engine.version).Trim()
-          "ENGINE_REV=$engineRev" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          if ("${{ inputs.skip_existing_builds }}" -eq "true" -and $env:LOONGBIRD_API_TOKEN) {
-            python shorebird/ci/loongbird/upload_artifacts.py `
-              --check-exists "flutter_infra_release/flutter/$engineRev/dart-sdk-windows-arm64.zip" `
-              --check-exists "flutter_infra_release/flutter/$engineRev/windows-arm64-release/windows-arm64-flutter.zip" `
-              --check-exists "shorebird/$engineRev/patch-windows-arm64.zip"
-            if ($LASTEXITCODE -eq 0) {
-              "skip=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-              Write-Host "All Windows ARM64 host_release artifacts already exist on gateway; skipping build."
-              exit 0
-            }
-          }
-          "skip=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          exit 0
-
-      - name: Free runner disk space
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        shell: pwsh
-        run: |
-          Get-PSDrive -PSProvider FileSystem
-          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "C:\Android", "C:\ghcup", "C:\hostedtoolcache\windows\CodeQL"
-          Get-PSDrive -PSProvider FileSystem
-
       - name: Ensure VS ARM64 C++ toolchain
-        if: ${{ steps.check.outputs.skip != 'true' }}
         shell: pwsh
         run: |
-          # 原生 windows-11-arm 镜像（windows-11-vs2026-arm64）自带 VS Enterprise 与
-          # Hostarm64/arm64 cl.exe；这里只做探测，缺 ARM64 组件时才通过 vswhere 定位实例并补装。
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vsRoot = $null
-          if (Test-Path $vswhere) {
-            $vsRoot = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
-          }
-          if (-not $vsRoot) {
-            throw "Visual Studio installation not found on this runner"
-          }
+          $vsRoot = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
+          if (-not $vsRoot) { throw "Visual Studio installation not found" }
           Write-Host "Visual Studio: $vsRoot"
           $arm64Cl = Get-ChildItem -Path (Join-Path $vsRoot 'VC\Tools\MSVC') -Filter cl.exe -Recurse -ErrorAction SilentlyContinue |
             Where-Object { $_.FullName -like "*\Hostarm64\arm64\cl.exe" -or $_.FullName -like "*\Hostx64\arm64\cl.exe" } |
@@ -1463,51 +814,23 @@ jobs:
             Write-Host "Found MSVC ARM64 compiler: $($arm64Cl.FullName)"
           }
 
-      - name: Configure git auth, Rust ARM64 target & depot_tools
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        shell: pwsh
-        env:
-          LOONGBIRD_GITHUB_TOKEN: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
-        run: |
-          if ($env:LOONGBIRD_GITHUB_TOKEN) {
-            git config --global "url.https://x-access-token:$($env:LOONGBIRD_GITHUB_TOKEN)@github.com/cyjaysong/loongbird_dart_sdk.insteadOf" "https://github.com/cyjaysong/loongbird_dart_sdk"
-            git config --global "url.https://x-access-token:$($env:LOONGBIRD_GITHUB_TOKEN)@github.com/CyJaySong/loongbird_dart_sdk.insteadOf" "https://github.com/CyJaySong/loongbird_dart_sdk"
-          }
-          rustup target add aarch64-pc-windows-msvc
-          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git C:\depot_tools
-          "C:\depot_tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Setup engine build environment
+        uses: ./.github/actions/setup-engine-env
+        with:
+          github-token: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
+          free-disk-space: 'true'
+          rust-target: aarch64-pc-windows-msvc
 
-      - name: gclient sync (minimal Windows host deps)
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        shell: pwsh
-        run: |
-          @'
-          solutions = [
-            {
-              "name": ".",
-              "url": "https://github.com/cyjaysong/loongbird_flutter.git",
-              "deps_file": "DEPS",
-              "managed": False,
-              "custom_vars": {
-                "download_android_deps": False,
-                "download_fuchsia_deps": False,
-                "download_emsdk": False,
-                "download_esbuild": False,
-                "download_jdk": False,
-                "download_dart_sdk": False,
-                "setup_githooks": False,
-              },
-            },
-          ]
-          '@ | Set-Content -Path .gclient -Encoding ascii
-          gclient.bat sync --no-history --shallow --delete_unversioned_trees
+      - name: Setup sccache & Rust build caches
+        uses: ./.github/actions/setup-build-cache
+        with:
+          cache-scope: windows-arm64-release
+          cache-size: '2G'
 
       - name: Build Windows ARM64 host_release (dart_sdk + windows_flutter) & patch.exe
-        if: ${{ steps.check.outputs.skip != 'true' }}
         shell: pwsh
         run: |
-          Write-Host "Building Windows ARM64 host_release for ENGINE_REV=$env:ENGINE_REV"
-
+          $PSNativeCommandUseErrorActionPreference = $true
           cargo build --release --target aarch64-pc-windows-msvc --manifest-path engine/src/flutter/third_party/updater/patch/Cargo.toml
 
           python shorebird/ci/loongbird/run_gn.py -- --runtime-mode=release --windows-cpu=arm64
@@ -1515,10 +838,14 @@ jobs:
             dart_sdk `
             flutter/build/archives:windows_flutter
 
+      - name: Flush sccache stats
+        if: always()
+        uses: ./.github/actions/flush-sccache
+
       - name: Package & stage Windows ARM64 host_release artifacts
-        if: ${{ steps.check.outputs.skip != 'true' }}
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           python shorebird/ci/loongbird/upload_artifacts.py `
             --zip-dir "engine/src/out/host_release_arm64/dart-sdk=staged_tmp/dart-sdk-windows-arm64.zip:dart-sdk" `
             --zip-file "engine/src/flutter/third_party/updater/target/aarch64-pc-windows-msvc/release/patch.exe=staged_tmp/patch-windows-arm64.zip:patch.exe" `
@@ -1528,28 +855,14 @@ jobs:
             --map "staged_tmp/patch-windows-arm64.zip=shorebird/$env:ENGINE_REV/patch-windows-arm64.zip"
 
       - name: Upload GitHub Actions artifacts
-        if: ${{ steps.check.outputs.skip != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: loongbird-windows-arm64-host-release-${{ env.ENGINE_REV }}
           path: staged_artifacts
           retention-days: 14
 
-      - name: Upload to Loongbird Gateway
-        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_gateway }}
-        shell: pwsh
-        env:
-          LOONGBIRD_GATEWAY_URL: ${{ inputs.gateway_url }}
-          LOONGBIRD_API_TOKEN: ${{ secrets.LOONGBIRD_API_TOKEN }}
-        run: |
-          $extra = @()
-          if ("${{ inputs.allow_413_fallback }}" -eq "true") {
-            $extra += "--allow-413-fallback"
-          }
-          python shorebird/ci/loongbird/upload_artifacts.py --upload-dir staged_artifacts @extra
-
       - name: Publish to GitHub Release
-        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_github_release }}
+        if: ${{ inputs.upload_to_github_release }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1586,153 +899,46 @@ jobs:
         with:
           python-version: '3.13'
 
-      - name: Check existing artifacts on gateway
-        id: check
-        shell: pwsh
-        env:
-          LOONGBIRD_GATEWAY_URL: ${{ inputs.gateway_url }}
-          LOONGBIRD_API_TOKEN: ${{ secrets.LOONGBIRD_API_TOKEN }}
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $false
-          $engineRev = (Get-Content -Raw bin/internal/engine.version).Trim()
-          "ENGINE_REV=$engineRev" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          if ("${{ inputs.skip_existing_builds }}" -eq "true" -and $env:LOONGBIRD_API_TOKEN) {
-            python shorebird/ci/loongbird/upload_artifacts.py `
-              --check-exists "flutter_infra_release/flutter/$engineRev/windows-arm64/artifacts.zip"
-            if ($LASTEXITCODE -eq 0) {
-              "skip=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-              Write-Host "Windows ARM64 host_debug artifact already exists on gateway; skipping build."
-              exit 0
-            }
-          }
-          "skip=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          exit 0
-
-      - name: Free runner disk space
-        if: ${{ steps.check.outputs.skip != 'true' }}
+      - name: Ensure VS ARM64 C++ cross-compile toolchain
         shell: pwsh
         run: |
-          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "C:\Android", "C:\ghcup", "C:\hostedtoolcache\windows\CodeQL"
-
-      - name: Ensure VS ARM64 C++ toolchain
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        shell: pwsh
-        run: |
-          # 原生 windows-11-arm 镜像（windows-11-vs2026-arm64）自带 VS Enterprise 与
-          # Hostarm64/arm64 cl.exe；这里只做探测，缺 ARM64 组件时才通过 vswhere 定位实例并补装。
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vsRoot = $null
-          if (Test-Path $vswhere) {
-            $vsRoot = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
-          }
-          if (-not $vsRoot) {
-            throw "Visual Studio installation not found on this runner"
-          }
-          Write-Host "Visual Studio: $vsRoot"
+          $vsRoot = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
           $arm64Cl = Get-ChildItem -Path (Join-Path $vsRoot 'VC\Tools\MSVC') -Filter cl.exe -Recurse -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -like "*\Hostarm64\arm64\cl.exe" -or $_.FullName -like "*\Hostx64\arm64\cl.exe" } |
-            Select-Object -First 1
+            Where-Object { $_.FullName -like "*\Hostx64\arm64\cl.exe" } | Select-Object -First 1
           if (-not $arm64Cl) {
-            Write-Host "Installing VS ARM64 C++ build tools..."
-            $vsInstaller = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
-            & $vsInstaller modify --installPath $vsRoot `
+            & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe" modify --installPath $vsRoot `
               --add Microsoft.VisualStudio.Component.VC.Tools.ARM64 `
               --add Microsoft.VisualStudio.Component.VC.ATLMFC.ARM64 `
               --quiet --norestart --wait
-            if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 3010) {
-              throw "vs_installer failed with exit code $LASTEXITCODE"
-            }
-          } else {
-            Write-Host "Found MSVC ARM64 compiler: $($arm64Cl.FullName)"
           }
 
-      - name: Configure git auth, Rust ARM64 target & depot_tools
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        shell: pwsh
-        env:
-          LOONGBIRD_GITHUB_TOKEN: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
-        run: |
-          if ($env:LOONGBIRD_GITHUB_TOKEN) {
-            git config --global "url.https://x-access-token:$($env:LOONGBIRD_GITHUB_TOKEN)@github.com/cyjaysong/loongbird_dart_sdk.insteadOf" "https://github.com/cyjaysong/loongbird_dart_sdk"
-            git config --global "url.https://x-access-token:$($env:LOONGBIRD_GITHUB_TOKEN)@github.com/CyJaySong/loongbird_dart_sdk.insteadOf" "https://github.com/CyJaySong/loongbird_dart_sdk"
-          }
-          rustup target add aarch64-pc-windows-msvc
-          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git C:\depot_tools
-          "C:\depot_tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Setup engine build environment
+        uses: ./.github/actions/setup-engine-env
+        with:
+          github-token: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
+          free-disk-space: 'true'
 
-      - name: gclient sync (minimal Windows host deps)
-        if: ${{ steps.check.outputs.skip != 'true' }}
+      - name: Build Windows ARM64 host_debug artifacts.zip
         shell: pwsh
         run: |
-          @'
-          solutions = [
-            {
-              "name": ".",
-              "url": "https://github.com/cyjaysong/loongbird_flutter.git",
-              "deps_file": "DEPS",
-              "managed": False,
-              "custom_vars": {
-                "download_android_deps": False,
-                "download_fuchsia_deps": False,
-                "download_emsdk": False,
-                "download_esbuild": False,
-                "download_jdk": False,
-                "download_dart_sdk": False,
-                "setup_githooks": False,
-              },
-            },
-          ]
-          '@ | Set-Content -Path .gclient -Encoding ascii
-          gclient.bat sync --no-history --shallow --delete_unversioned_trees
-
-      - name: Build Windows ARM64 host_debug artifacts
-        if: ${{ steps.check.outputs.skip != 'true' }}
-        shell: pwsh
-        run: |
-          python shorebird/ci/loongbird/run_gn.py -- --windows-cpu=arm64
-          ninja -C engine/src/out/host_debug_arm64 flutter/build/archives:artifacts
+          $PSNativeCommandUseErrorActionPreference = $true
+          python shorebird/ci/loongbird/run_gn.py -- --runtime-mode=debug --unoptimized --windows-cpu=arm64
+          ninja -C engine/src/out/host_debug_unopt_arm64 flutter/build/archives:artifacts
 
       - name: Stage Windows ARM64 host_debug artifacts
-        if: ${{ steps.check.outputs.skip != 'true' }}
         shell: pwsh
         run: |
           python shorebird/ci/loongbird/upload_artifacts.py `
             --stage-dir staged_artifacts `
-            --map "engine/src/out/host_debug_arm64/zip_archives/windows-arm64/artifacts.zip=flutter_infra_release/flutter/$env:ENGINE_REV/windows-arm64/artifacts.zip"
+            --map "engine/src/out/host_debug_unopt_arm64/zip_archives/windows-arm64/artifacts.zip=flutter_infra_release/flutter/$env:ENGINE_REV/windows-arm64/artifacts.zip"
 
       - name: Upload GitHub Actions artifacts
-        if: ${{ steps.check.outputs.skip != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: loongbird-windows-arm64-host-debug-${{ env.ENGINE_REV }}
           path: staged_artifacts
           retention-days: 14
-
-      - name: Upload to Loongbird Gateway
-        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_gateway }}
-        shell: pwsh
-        env:
-          LOONGBIRD_GATEWAY_URL: ${{ inputs.gateway_url }}
-          LOONGBIRD_API_TOKEN: ${{ secrets.LOONGBIRD_API_TOKEN }}
-        run: |
-          $extra = @()
-          if ("${{ inputs.allow_413_fallback }}" -eq "true") {
-            $extra += "--allow-413-fallback"
-          }
-          python shorebird/ci/loongbird/upload_artifacts.py --upload-dir staged_artifacts @extra
-
-      - name: Publish to GitHub Release
-        if: ${{ steps.check.outputs.skip != 'true' && inputs.upload_to_github_release }}
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python shorebird/ci/loongbird/upload_artifacts.py `
-            --upload-dir staged_artifacts `
-            --upload-github-release `
-            --github-repo "${{ inputs.github_release_repo || github.repository }}" `
-            --engine-rev "$env:ENGINE_REV" `
-            --upstream-engine-rev "5a2a6a42cce67f965cf540fcecf616faca624aa1"
 
   # ==========================================================================
   # NATIVE ARM64 PURE-ENGINE FUNCTIONAL VERIFICATION

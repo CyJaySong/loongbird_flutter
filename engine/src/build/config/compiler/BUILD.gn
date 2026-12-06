@@ -1099,8 +1099,8 @@ config("optimize_speed") {
 
 config("symbols") {
   if (is_win) {
-    if (use_rbe) {
-      cflags = [ "/Z7" ]  # No PDB file
+    if (use_rbe || cc_wrapper != "") {
+      cflags = [ "/Z7" ]  # No PDB file (required for RBE / sccache)
     } else {
       cflags = [ "/Zi" ]  # Produce PDB file, no edit and continue.
     }

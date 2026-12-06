@@ -63,6 +63,10 @@ template("android_toolchain") {
       assembler_prefix = "ccache "
       compiler_prefix = ""
       link_prefix = ""
+    } else if (cc_wrapper != "") {
+      compiler_prefix = "$cc_wrapper "
+      assembler_prefix = ""
+      link_prefix = ""
     } else {
       compiler_prefix = ""
       link_prefix = ""

@@ -1,0 +1,82 @@
+name: Loongbird CI 配置与脚本静态检查
+
+on:
+  push:
+    branches:
+      - 'loongbird/**'
+      - 'ci-opt/*'
+    paths:
+      - '.github/workflows/loongbird_*.yml'
+      - '.github/actions/**'
+      - 'shorebird/ci/loongbird/**'
+      - 'DEPS'
+      - 'DEPS_ohos'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    name: '🔍 Lint Loongbird CI Workflows, Scripts & DEPS Policy'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Validate YAML syntax, Python compilation & repo invariants
+        run: |
+          python3 - <<'PY'
+          import pathlib, py_compile, sys, yaml
+
+          errors = []
+
+          # 1. Validate YAML files
+          yaml_files = sorted(
+              list(pathlib.Path('.github/workflows').glob('loongbird_*.yml'))
+              + list(pathlib.Path('.github/actions').glob('**/action.yml'))
+          )
+          for p in yaml_files:
+            try:
+              data = yaml.safe_load(p.read_text(encoding='utf-8'))
+              if not isinstance(data, dict):
+                errors.append(f'{p}: YAML root is not a mapping')
+            except Exception as exc:
+              errors.append(f'{p}: YAML parse error: {exc}')
+          print(f'Checked {len(yaml_files)} YAML files.')
+
+          # 2. Byte-compile CI Python scripts
+          py_files = sorted(pathlib.Path('shorebird/ci/loongbird').glob('*.py'))
+          for p in py_files:
+            try:
+              py_compile.compile(str(p), doraise=True)
+            except Exception as exc:
+              errors.append(f'{p}: py_compile error: {exc}')
+          print(f'Checked {len(py_files)} Python scripts.')
+
+          # 3. Enforce no github.com/shorebirdtech dependency in DEPS / CI
+          policy_files = [
+              p for p in [pathlib.Path('DEPS'), pathlib.Path('DEPS_ohos')]
+              if p.is_file()
+          ] + [p for p in yaml_files if p.name != 'loongbird_ci_lint.yml']
+          for p in policy_files:
+            text = p.read_text(encoding='utf-8')
+            if 'github.com/shorebirdtech' in text:
+              errors.append(f'{p}: forbidden reference to github.com/shorebirdtech')
+
+          # 4. Enforce no legacy token names
+          for p in [p for p in yaml_files if p.name != 'loongbird_ci_lint.yml'] + py_files:
+            text = p.read_text(encoding='utf-8')
+            for old in ('LOONGBIRD_DART_SDK_TOKEN', 'LOONGBIRD_CLI_GIT_TOKEN', 'LOONGBIRD_CLI_GIT_URL'):
+              if old in text:
+                errors.append(f'{p}: legacy secret/env name found: {old}')
+
+          if errors:
+            for e in errors:
+              print(f'::error::{e}')
+            sys.exit(1)
+          print('All Loongbird CI lint & policy checks PASSED.')
+          PY

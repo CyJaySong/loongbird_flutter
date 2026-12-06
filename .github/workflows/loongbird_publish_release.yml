@@ -13,7 +13,7 @@ name: Loongbird 发布引擎产物到 GitHub Release
 
 permissions:
   contents: write
-  actions: read
+  actions: write
 
 on:
   workflow_call:
@@ -170,9 +170,6 @@ jobs:
           else:
             artifact_names = [
                 f'loongbird-linux-host-release-{rev}',
-                f'loongbird-linux-android-arm64-{rev}',
-                f'loongbird-linux-android-arm-{rev}',
-                f'loongbird-linux-android-x64-{rev}',
                 f'loongbird-linux-arm64-host-release-{rev}',
                 f'loongbird-windows-host-release-{rev}',
                 f'loongbird-windows-android-arm64-{rev}',
@@ -307,3 +304,11 @@ jobs:
                 --body "Automated engine artifact manifest update for \`${ENGINE_FLAVOR}\` engine revision \`${ENGINE_REV}\` (Release \`engine-${ENGINE_REV}\`)."
             fi
           fi
+
+      - name: Prune older duplicate build caches on this branch
+        if: always()
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 shorebird/ci/loongbird/prune_gha_caches.py --all-scopes --keep-latest 1
