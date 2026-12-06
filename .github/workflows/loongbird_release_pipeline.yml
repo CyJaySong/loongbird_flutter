@@ -54,7 +54,7 @@ on:
       loongbird_branch:
         description: 'CyJaySong/loongbird 目标分支名'
         type: string
-        default: 'loongbird_3.44.9'
+        default: 'main'
       sync_mode:
         description: '更新 CyJaySong/loongbird 的方式（pr：自动提 PR；push：直接推送分支）'
         type: choice
