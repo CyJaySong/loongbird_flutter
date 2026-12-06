@@ -421,16 +421,19 @@ jobs:
             out_dir: android_release_arm64
             archive_subdir: android-arm64-release
             rust_target: aarch64-linux-android
+            maven_abi: arm64_v8a_release
           - cpu: arm
             gn_cpu_flag: '--android-cpu=arm'
             out_dir: android_release
             archive_subdir: android-arm-release
             rust_target: armv7-linux-androideabi
+            maven_abi: armeabi_v7a_release
           - cpu: x64
             gn_cpu_flag: '--android-cpu=x64'
             out_dir: android_release_x64
             archive_subdir: android-x64-release
             rust_target: x86_64-linux-android
+            maven_abi: x86_64_release
     name: '🤖 Android ${{ matrix.cpu }} Release Engine (libflutter.so + flutter.jar + gen_snapshot)'
     steps:
       - name: Checkout loongbird_flutter
@@ -489,10 +492,16 @@ jobs:
       - name: Build Android ${{ matrix.cpu }} engine artifacts & gen_snapshot
         run: |
           python3 shorebird/ci/loongbird/run_gn.py -- --android ${{ matrix.gn_cpu_flag }} --runtime-mode=release
+          EXTRA_TARGETS=""
+          if [ "${{ matrix.cpu }}" = "arm64" ]; then
+            EXTRA_TARGETS="flutter/shell/platform/android:embedding_jars"
+          fi
           ninja -C "engine/src/out/${{ matrix.out_dir }}" \
             flutter/shell/platform/android:flutter_shell_native \
             flutter/shell/platform/android:flutter_jar_zip \
-            flutter/shell/platform/android:gen_snapshot
+            flutter/shell/platform/android:gen_snapshot \
+            flutter/shell/platform/android:abi_jars \
+            $EXTRA_TARGETS
 
           if [ "${{ matrix.cpu }}" = "arm64" ]; then
             cargo build --release --manifest-path engine/src/flutter/third_party/updater/patch/Cargo.toml
@@ -504,7 +513,10 @@ jobs:
           if [ ! -f "$LIBFLUTTER" ]; then
             LIBFLUTTER="engine/src/out/${{ matrix.out_dir }}/libflutter.so"
           fi
+          MAVEN_BASE="engine/src/out/${{ matrix.out_dir }}/zip_archives/download.flutter.io/io/flutter"
+          ABI_REL="download.flutter.io/io/flutter/${{ matrix.maven_abi }}/1.0.0-${ENGINE_REV}/${{ matrix.maven_abi }}-1.0.0-${ENGINE_REV}"
           if [ "${{ matrix.cpu }}" = "arm64" ]; then
+            EMB_REL="download.flutter.io/io/flutter/flutter_embedding_release/1.0.0-${ENGINE_REV}/flutter_embedding_release-1.0.0-${ENGINE_REV}"
             python3 shorebird/ci/loongbird/upload_artifacts.py \
               --zip-file "${LIBFLUTTER}=staged_tmp/libflutter.zip:libflutter.so" \
               --zip-file "engine/src/flutter/third_party/updater/target/release/patch=staged_tmp/patch-linux-x64.zip:patch" \
@@ -512,6 +524,10 @@ jobs:
               --map "staged_tmp/libflutter.zip=flutter_infra_release/flutter/${ENGINE_REV}/${{ matrix.archive_subdir }}/libflutter.zip" \
               --map "engine/src/out/${{ matrix.out_dir }}/zip_archives/${{ matrix.archive_subdir }}/artifacts.zip=flutter_infra_release/flutter/${ENGINE_REV}/${{ matrix.archive_subdir }}/artifacts.zip" \
               --map "engine/src/out/${{ matrix.out_dir }}/zip_archives/${{ matrix.archive_subdir }}/linux-x64.zip=flutter_infra_release/flutter/${ENGINE_REV}/${{ matrix.archive_subdir }}/linux-x64.zip" \
+              --map "${MAVEN_BASE}/${{ matrix.maven_abi }}/1.0.0-${ENGINE_REV}/${{ matrix.maven_abi }}-1.0.0-${ENGINE_REV}.jar=${ABI_REL}.jar" \
+              --map "${MAVEN_BASE}/${{ matrix.maven_abi }}/1.0.0-${ENGINE_REV}/${{ matrix.maven_abi }}-1.0.0-${ENGINE_REV}.pom=${ABI_REL}.pom" \
+              --map "${MAVEN_BASE}/flutter_embedding_release/1.0.0-${ENGINE_REV}/flutter_embedding_release-1.0.0-${ENGINE_REV}.jar=${EMB_REL}.jar" \
+              --map "${MAVEN_BASE}/flutter_embedding_release/1.0.0-${ENGINE_REV}/flutter_embedding_release-1.0.0-${ENGINE_REV}.pom=${EMB_REL}.pom" \
               --map "staged_tmp/patch-linux-x64.zip=shorebird/${ENGINE_REV}/patch-linux-x64.zip"
           else
             python3 shorebird/ci/loongbird/upload_artifacts.py \
@@ -519,7 +535,9 @@ jobs:
               --stage-dir staged_artifacts \
               --map "staged_tmp/libflutter.zip=flutter_infra_release/flutter/${ENGINE_REV}/${{ matrix.archive_subdir }}/libflutter.zip" \
               --map "engine/src/out/${{ matrix.out_dir }}/zip_archives/${{ matrix.archive_subdir }}/artifacts.zip=flutter_infra_release/flutter/${ENGINE_REV}/${{ matrix.archive_subdir }}/artifacts.zip" \
-              --map "engine/src/out/${{ matrix.out_dir }}/zip_archives/${{ matrix.archive_subdir }}/linux-x64.zip=flutter_infra_release/flutter/${ENGINE_REV}/${{ matrix.archive_subdir }}/linux-x64.zip"
+              --map "engine/src/out/${{ matrix.out_dir }}/zip_archives/${{ matrix.archive_subdir }}/linux-x64.zip=flutter_infra_release/flutter/${ENGINE_REV}/${{ matrix.archive_subdir }}/linux-x64.zip" \
+              --map "${MAVEN_BASE}/${{ matrix.maven_abi }}/1.0.0-${ENGINE_REV}/${{ matrix.maven_abi }}-1.0.0-${ENGINE_REV}.jar=${ABI_REL}.jar" \
+              --map "${MAVEN_BASE}/${{ matrix.maven_abi }}/1.0.0-${ENGINE_REV}/${{ matrix.maven_abi }}-1.0.0-${ENGINE_REV}.pom=${ABI_REL}.pom"
           fi
 
       - name: Upload GitHub Actions artifacts
