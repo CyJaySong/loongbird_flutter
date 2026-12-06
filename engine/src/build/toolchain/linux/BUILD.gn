@@ -28,6 +28,9 @@ if (use_rbe) {
   # ccache only supports compilation, not linking.
   compiler_prefix = "ccache "
   link_prefix = ""
+} else if (cc_wrapper != "") {
+  compiler_prefix = "$cc_wrapper "
+  link_prefix = ""
 } else {
   compiler_prefix = ""
   link_prefix = ""

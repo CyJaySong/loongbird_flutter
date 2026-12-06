@@ -24,7 +24,13 @@ import("//build/toolchain/rbe.gni")  # for use_rbe
 declare_args() {
   # Set to true to enable ccache.  Probably doesn't work on windows.
   use_ccache = false
+
+  # Optional compiler wrapper executable (e.g. "sccache") supported on all hosts,
+  # including Windows clang-cl builds.
+  cc_wrapper = ""
 }
 
 assert(!is_win || !use_ccache, "ccache is not supported on Windows")
 assert(!use_ccache || !use_rbe, "ccache is not supported with RBE")
+assert(cc_wrapper == "" || (!use_ccache && !use_rbe),
+       "cc_wrapper cannot be combined with use_ccache or use_rbe")

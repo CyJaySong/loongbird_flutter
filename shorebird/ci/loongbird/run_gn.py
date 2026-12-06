@@ -8,6 +8,7 @@ such as engine_version="..." alongside verify_sdk_hash=false.
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -56,6 +57,7 @@ def main() -> int:
   if not gn_script.is_file():
     raise RuntimeError(f'GN script not found: {gn_script}')
 
+  cc_wrapper = os.environ.get('LOONGBIRD_CC_WRAPPER', '').strip()
   cmd = [
       sys.executable,
       str(gn_script),
@@ -68,6 +70,8 @@ def main() -> int:
       '--gn-args',
       f'engine_version="{engine_rev}"',
   ]
+  if cc_wrapper:
+    cmd.extend(['--gn-args', f'cc_wrapper="{cc_wrapper}"'])
   print(f'[run_gn] cwd={engine_src} cmd={cmd}', flush=True)
   res = subprocess.run(cmd, cwd=str(engine_src), check=False)
   return res.returncode

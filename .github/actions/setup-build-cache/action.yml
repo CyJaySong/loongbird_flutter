@@ -1,0 +1,118 @@
+name: Setup C/C++ (sccache/ccache) and Rust Build Caches
+description: Configure sccache on Unix and ccache (clang-cl compatible) on Windows, plus Swatinem/rust-cache for updater.
+
+inputs:
+  cache-scope:
+    description: Unique cache scope identifier (e.g. linux-x64-release, windows-arm64-release)
+    required: true
+  cache-size:
+    description: Maximum local disk cache size (integer + unit, e.g. 1200M, 1500M, 1G)
+    required: false
+    default: '1200M'
+  enable-sccache:
+    description: Enable C/C++/ObjC compilation cache (sccache on Unix, ccache on Windows)
+    required: false
+    default: 'true'
+  enable-rust-cache:
+    description: Enable Swatinem/rust-cache for engine/src/flutter/third_party/updater
+    required: false
+    default: 'true'
+  rust-key-prefix:
+    description: Optional key prefix override for rust-cache
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    # ---- Unix: sccache backed by local disk + actions/cache ----
+    - name: Install sccache (Unix)
+      if: ${{ inputs.enable-sccache == 'true' && runner.os != 'Windows' }}
+      uses: mozilla-actions/sccache-action@v0.0.9
+
+    - name: Restore/save sccache local disk cache (Unix)
+      if: ${{ inputs.enable-sccache == 'true' && runner.os != 'Windows' }}
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/sccache
+        key: sccache-v1-${{ inputs.cache-scope }}-${{ github.ref_name }}-${{ github.sha }}
+        restore-keys: |
+          sccache-v1-${{ inputs.cache-scope }}-${{ github.ref_name }}-
+          sccache-v1-${{ inputs.cache-scope }}-
+
+    - name: Configure & start sccache server (Unix)
+      if: ${{ inputs.enable-sccache == 'true' && runner.os != 'Windows' }}
+      shell: bash
+      run: |
+        if command -v sccache >/dev/null 2>&1; then
+          SCCACHE_DIR="$RUNNER_TEMP/sccache"
+          mkdir -p "$SCCACHE_DIR"
+          {
+            echo "SCCACHE_DIR=$SCCACHE_DIR"
+            echo "SCCACHE_CACHE_SIZE=${{ inputs.cache-size }}"
+            echo "SCCACHE_IDLE_TIMEOUT=0"
+            echo "LOONGBIRD_CC_WRAPPER=sccache"
+          } >> "$GITHUB_ENV"
+          SCCACHE_DIR="$SCCACHE_DIR" SCCACHE_CACHE_SIZE="${{ inputs.cache-size }}" SCCACHE_IDLE_TIMEOUT=0 sccache --start-server
+          sccache --version
+        else
+          echo "::warning::sccache binary not found; falling back to uncached compilation"
+        fi
+
+    # ---- Windows: ccache 4.x (natively supports clang-cl with -f/-W/-m flags) ----
+    - name: Setup ccache (Windows)
+      if: ${{ inputs.enable-sccache == 'true' && runner.os == 'Windows' }}
+      uses: hendrikmuhs/ccache-action@v1.2
+      with:
+        key: ccache-v1-${{ inputs.cache-scope }}-${{ github.ref_name }}
+        max-size: ${{ inputs.cache-size }}
+        variant: ccache
+
+    - name: Configure ccache for clang-cl (Windows)
+      if: ${{ inputs.enable-sccache == 'true' && runner.os == 'Windows' }}
+      shell: pwsh
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        if (Get-Command ccache -ErrorAction SilentlyContinue) {
+          @(
+            "LOONGBIRD_CC_WRAPPER=ccache"
+            "CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime"
+          ) | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          ccache --version
+        } else {
+          Write-Host "::warning::ccache binary not found; falling back to uncached compilation"
+        }
+
+    # ---- Rust Cargo cache (all OS) ----
+    - name: Setup Rust Cargo cache (updater)
+      if: ${{ inputs.enable-rust-cache == 'true' }}
+      uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: engine/src/flutter/third_party/updater
+        prefix-key: v1-rust-${{ inputs.rust-key-prefix || inputs.cache-scope }}
+        cache-on-failure: true
+
+    # ---- Prune older duplicate caches for this scope (keeps latest 1 safely) ----
+    - name: Prune older duplicate caches for this scope (Unix)
+      if: ${{ runner.os != 'Windows' }}
+      continue-on-error: true
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        python3 shorebird/ci/loongbird/prune_gha_caches.py \
+          --keep-latest 1 \
+          --prefix "sccache-v1-${{ inputs.cache-scope }}-${{ github.ref_name }}-" \
+          --prefix "v1-rust-${{ inputs.rust-key-prefix || inputs.cache-scope }}-"
+
+    - name: Prune older duplicate caches for this scope (Windows)
+      if: ${{ runner.os == 'Windows' }}
+      continue-on-error: true
+      shell: pwsh
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        python shorebird/ci/loongbird/prune_gha_caches.py `
+          --keep-latest 1 `
+          --prefix "ccache-v1-${{ inputs.cache-scope }}-${{ github.ref_name }}" `
+          --prefix "v1-rust-${{ inputs.rust-key-prefix || inputs.cache-scope }}-"

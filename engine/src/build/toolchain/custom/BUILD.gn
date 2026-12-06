@@ -11,6 +11,8 @@ toolchain("custom") {
   compiler_prefix = ""
   if (use_ccache) {
     compiler_prefix = "ccache "
+  } else if (cc_wrapper != "") {
+    compiler_prefix = "$cc_wrapper "
   }
 
   # We can't do string interpolation ($ in strings) on things with dots in

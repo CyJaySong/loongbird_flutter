@@ -11,7 +11,7 @@ name: Loongbird 引擎全量发布流水线
 
 permissions:
   contents: write
-  actions: read
+  actions: write
 
 on:
   workflow_dispatch:
@@ -20,6 +20,17 @@ on:
         description: '跳过 Stage 1 编译，直接把已有的最新 GHA 产物发布到 Release'
         type: boolean
         default: false
+      ohos_hosts:
+        description: 'OHOS 宿主机分片范围（all / linux / macos / macos-arm64 / macos-x64 / windows）'
+        type: choice
+        default: all
+        options:
+          - all
+          - linux
+          - macos
+          - macos-arm64
+          - macos-x64
+          - windows
       upstream_engine_rev:
         description: '上游官方 Flutter 引擎修订号（未自建的 host_debug 走网关 302 回源时使用）'
         type: string
@@ -53,7 +64,7 @@ jobs:
     if: ${{ !inputs.skip_build }}
     uses: ./.github/workflows/loongbird_ohos_ci.yml
     with:
-      hosts: all
+      hosts: ${{ inputs.ohos_hosts }}
       run_verify: true
       upload_to_github_release: false
     secrets: inherit
