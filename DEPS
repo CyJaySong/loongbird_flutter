@@ -21,7 +21,7 @@ vars = {
   "dart_sdk_git": "https://github.com/CyJaySong/loongbird_dart_sdk.git",
   "updater_git": "https://github.com/CyJaySong/loongbird_updater.git",
   # Based on e223ff5 (Engine HTTP/BoringSSL callbacks + asset patching) + OHOS support.
-  "updater_rev": "6ad6b6d9e945e3d4f122ba21d6e9f81eb7c6b605",
+  "updater_rev": "c10102cd2792479eb2a900b9254a7a70b1f86363",
 
   # WARNING: DO NOT EDIT canvaskit_cipd_instance MANUALLY
   # See `lib/web_ui/README.md` for how to roll CanvasKit to a new version.
