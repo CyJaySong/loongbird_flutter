@@ -3,7 +3,7 @@ description: Resolve ENGINE_REV, prepare tools/disk, configure git auth & depot_
 
 inputs:
   github-token:
-    description: GitHub PAT (LOONGBIRD_GITHUB_TOKEN) for private loongbird_dart_sdk repo
+    description: GitHub PAT (LOONGBIRD_GITHUB_TOKEN) for private Loongbird repos
     required: false
     default: ''
   deps-file:
@@ -94,8 +94,11 @@ runs:
         LOONGBIRD_GITHUB_TOKEN: ${{ inputs.github-token }}
       run: |
         if [ -n "$LOONGBIRD_GITHUB_TOKEN" ]; then
-          git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/cyjaysong/loongbird_dart_sdk".insteadOf "https://github.com/cyjaysong/loongbird_dart_sdk"
-          git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/CyJaySong/loongbird_dart_sdk".insteadOf "https://github.com/CyJaySong/loongbird_dart_sdk"
+          for owner in cyjaysong CyJaySong fluttercandies; do
+            for repo in loongbird_dart_sdk loongbird_updater loongbird; do
+              git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/${owner}/${repo}".insteadOf "https://github.com/${owner}/${repo}"
+            done
+          done
         fi
         DEPOT_DIR="$RUNNER_TEMP/depot_tools"
         if [ ! -d "$DEPOT_DIR" ]; then
@@ -110,8 +113,11 @@ runs:
         LOONGBIRD_GITHUB_TOKEN: ${{ inputs.github-token }}
       run: |
         if ($env:LOONGBIRD_GITHUB_TOKEN) {
-          git config --global "url.https://x-access-token:$($env:LOONGBIRD_GITHUB_TOKEN)@github.com/cyjaysong/loongbird_dart_sdk.insteadOf" "https://github.com/cyjaysong/loongbird_dart_sdk"
-          git config --global "url.https://x-access-token:$($env:LOONGBIRD_GITHUB_TOKEN)@github.com/CyJaySong/loongbird_dart_sdk.insteadOf" "https://github.com/CyJaySong/loongbird_dart_sdk"
+          foreach ($owner in @('cyjaysong', 'CyJaySong', 'fluttercandies')) {
+            foreach ($repo in @('loongbird_dart_sdk', 'loongbird_updater', 'loongbird')) {
+              git config --global "url.https://x-access-token:$($env:LOONGBIRD_GITHUB_TOKEN)@github.com/$owner/$repo.insteadOf" "https://github.com/$owner/$repo"
+            }
+          }
         }
         $depot = Join-Path $env:RUNNER_TEMP "depot_tools"
         if (-not (Test-Path $depot)) {

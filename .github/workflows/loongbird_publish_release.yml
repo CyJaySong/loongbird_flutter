@@ -38,7 +38,7 @@ on:
         default: true
       loongbird_repo:
         type: string
-        default: 'CyJaySong/loongbird'
+        default: 'fluttercandies/loongbird'
       loongbird_branch:
         type: string
         default: 'main'
@@ -84,7 +84,7 @@ on:
       loongbird_repo:
         description: '目标 loongbird CLI 仓库（owner/name）'
         type: string
-        default: 'CyJaySong/loongbird'
+        default: 'fluttercandies/loongbird'
       loongbird_branch:
         description: '目标 loongbird 分支名'
         type: string
