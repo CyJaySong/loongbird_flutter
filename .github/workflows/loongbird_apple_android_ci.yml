@@ -25,6 +25,9 @@ on:
       github_release_repo:
         type: string
         default: ''
+      macos_runner:
+        type: string
+        default: 'macos-latest'
   workflow_dispatch:
     inputs:
       targets:
@@ -49,6 +52,13 @@ on:
         description: 'Release 目标仓库（留空则使用当前仓库）'
         type: string
         default: ''
+      macos_runner:
+        description: 'Apple Silicon macOS runner 标签（macos-latest / macos-15）'
+        type: choice
+        default: macos-latest
+        options:
+          - macos-latest
+          - macos-15
 
 concurrency:
   group: loongbird-apple-android-ci-${{ github.ref }}-${{ inputs.targets }}
@@ -60,7 +70,7 @@ jobs:
   # ==========================================================================
   macos-arm64:
     if: ${{ inputs.targets == 'all' || inputs.targets == 'macos-arm64' }}
-    runs-on: macos-15
+    runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
     timeout-minutes: 150
     name: '🍎 macOS ARM64 Engine Build & 5-Run RSA-2048 Verification'
     steps:
@@ -151,7 +161,7 @@ jobs:
   # ==========================================================================
   macos-x64:
     if: ${{ inputs.targets == 'all' || inputs.targets == 'macos-x64' }}
-    runs-on: macos-15
+    runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
     timeout-minutes: 150
     name: '🍏 macOS x64 Engine Build (Cross on Apple Silicon) & 5-Run RSA-2048 Verification'
     steps:
@@ -249,7 +259,7 @@ jobs:
   # ==========================================================================
   ios-arm64:
     if: ${{ inputs.targets == 'all' || inputs.targets == 'ios-arm64' }}
-    runs-on: macos-15
+    runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
     timeout-minutes: 150
     name: '📱 iOS ARM64 Release Engine & 2-Pass DD Linker Verification'
     steps:
