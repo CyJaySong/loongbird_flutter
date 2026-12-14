@@ -570,6 +570,18 @@ jobs:
             --output-dir staged_artifacts \
             $EXTRA_ARGS
 
+      - name: Configure git auth for private Loongbird repos
+        env:
+          LOONGBIRD_GITHUB_TOKEN: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
+        run: |
+          if [ -n "$LOONGBIRD_GITHUB_TOKEN" ]; then
+            for owner in cyjaysong CyJaySong fluttercandies; do
+              for repo in loongbird_updater loongbird; do
+                git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/${owner}/${repo}".insteadOf "https://github.com/${owner}/${repo}"
+              done
+            done
+          fi
+
       - name: Run 4-stage Linux pure-engine functional verification
         run: |
           ENGINE_REV="$(tr -d '[:space:]' < bin/internal/engine.version)"
@@ -640,6 +652,19 @@ jobs:
             --platform windows `
             --engine-rev "$engineRev" `
             --output-dir staged_artifacts @extra
+
+      - name: Configure git auth for private Loongbird repos
+        shell: pwsh
+        env:
+          LOONGBIRD_GITHUB_TOKEN: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
+        run: |
+          if ($env:LOONGBIRD_GITHUB_TOKEN) {
+            foreach ($owner in @('cyjaysong', 'CyJaySong', 'fluttercandies')) {
+              foreach ($repo in @('loongbird_updater', 'loongbird')) {
+                git config --global "url.https://x-access-token:$($env:LOONGBIRD_GITHUB_TOKEN)@github.com/$owner/$repo.insteadOf" "https://github.com/$owner/$repo"
+              }
+            }
+          }
 
       - name: Run 4-stage Windows pure-engine functional verification
         shell: pwsh
@@ -993,6 +1018,18 @@ jobs:
             --output-dir staged_artifacts \
             $EXTRA_ARGS
 
+      - name: Configure git auth for private Loongbird repos
+        env:
+          LOONGBIRD_GITHUB_TOKEN: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
+        run: |
+          if [ -n "$LOONGBIRD_GITHUB_TOKEN" ]; then
+            for owner in cyjaysong CyJaySong fluttercandies; do
+              for repo in loongbird_updater loongbird; do
+                git config --global url."https://x-access-token:${LOONGBIRD_GITHUB_TOKEN}@github.com/${owner}/${repo}".insteadOf "https://github.com/${owner}/${repo}"
+              done
+            done
+          fi
+
       - name: Run 4-stage Linux ARM64 pure-engine functional verification
         run: |
           ENGINE_REV="$(tr -d '[:space:]' < bin/internal/engine.version)"
@@ -1058,6 +1095,19 @@ jobs:
             --arch arm64 `
             --engine-rev "$engineRev" `
             --output-dir staged_artifacts @extra
+
+      - name: Configure git auth for private Loongbird repos
+        shell: pwsh
+        env:
+          LOONGBIRD_GITHUB_TOKEN: ${{ secrets.LOONGBIRD_GITHUB_TOKEN }}
+        run: |
+          if ($env:LOONGBIRD_GITHUB_TOKEN) {
+            foreach ($owner in @('cyjaysong', 'CyJaySong', 'fluttercandies')) {
+              foreach ($repo in @('loongbird_updater', 'loongbird')) {
+                git config --global "url.https://x-access-token:$($env:LOONGBIRD_GITHUB_TOKEN)@github.com/$owner/$repo.insteadOf" "https://github.com/$owner/$repo"
+              }
+            }
+          }
 
       - name: Run 4-stage Windows ARM64 pure-engine functional verification
         shell: pwsh
