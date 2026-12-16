@@ -39,6 +39,7 @@ runs:
         restore-keys: |
           sccache-v1-${{ inputs.cache-scope }}-${{ github.ref_name }}-
           sccache-v1-${{ inputs.cache-scope }}-
+        save-always: true
 
     - name: Configure & start sccache server (Unix)
       if: ${{ inputs.enable-sccache == 'true' && runner.os != 'Windows' }}

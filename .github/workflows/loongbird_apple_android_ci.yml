@@ -89,7 +89,7 @@ jobs:
   macos-arm64:
     if: ${{ inputs.targets == 'all' || inputs.targets == 'macos-arm64' }}
     runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
-    timeout-minutes: 150
+    timeout-minutes: 240
     name: '🍎 macOS ARM64 Engine Build & 5-Run RSA-2048 Verification'
     steps:
       - name: Checkout loongbird_flutter
@@ -223,7 +223,7 @@ jobs:
   macos-x64:
     if: ${{ inputs.targets == 'all' || inputs.targets == 'macos-x64' }}
     runs-on: ${{ inputs.macos_x64_runner || 'macos-15-intel' }}
-    timeout-minutes: 150
+    timeout-minutes: 240
     name: '🍏 macOS x64 Engine Build & 5-Run RSA-2048 Verification'
     steps:
       - name: Checkout loongbird_flutter
@@ -462,7 +462,7 @@ jobs:
   macos-android:
     if: ${{ inputs.targets == 'all' || inputs.targets == 'macos-android' }}
     runs-on: ${{ inputs.macos_x64_runner || 'macos-15-intel' }}
-    timeout-minutes: 150
+    timeout-minutes: 240
     name: '🤖 macOS Android 3-ABI Host gen_snapshot (universal arm64 + x86_64)'
     steps:
       - name: Checkout loongbird_flutter
@@ -546,7 +546,7 @@ jobs:
   ios-arm64:
     if: ${{ inputs.targets == 'all' || inputs.targets == 'ios-arm64' }}
     runs-on: ${{ inputs.macos_x64_runner || 'macos-15-intel' }}
-    timeout-minutes: 150
+    timeout-minutes: 240
     name: '📱 iOS ARM64 Release Engine (artifacts.zip + dSYM) & 2-Pass DD Linker Verification'
     steps:
       - name: Checkout loongbird_flutter
@@ -612,12 +612,12 @@ jobs:
           strip -x -S "$PWD/staged_tmp/ios_dev/Flutter.framework/Flutter"
           (cd staged_tmp/ios_dev && zip -qry -X ../Flutter.framework.dSYM.zip Flutter.framework.dSYM)
 
-          # Reuse untouched Flutter 3.44.9 simulator slice & LICENSE (release hot-update never executes in iOS Simulator)
+          # Reuse untouched Flutter 3.44.9 simulator slice (release hot-update never executes in iOS Simulator)
           curl -fSL --retry 3 \
             "https://storage.googleapis.com/flutter_infra_release/flutter/5a2a6a42cce67f965cf540fcecf616faca624aa1/ios-release/artifacts.zip" \
             -o staged_tmp/upstream_ios_artifacts.zip
           unzip -q staged_tmp/upstream_ios_artifacts.zip \
-            'Flutter.xcframework/ios-arm64_x86_64-simulator/*' 'LICENSE' \
+            'Flutter.xcframework/ios-arm64_x86_64-simulator/*' \
             -d staged_tmp/ios_sim
 
           xcodebuild -create-xcframework \
@@ -629,7 +629,7 @@ jobs:
           cp engine/src/out/ios_release/universal/gen_snapshot_arm64 staged_tmp/ios_art/gen_snapshot_arm64
           cp engine/src/out/ios_release/analyze_snapshot_arm64 staged_tmp/ios_art/analyze_snapshot_arm64
           chmod +x staged_tmp/ios_art/gen_snapshot_arm64 staged_tmp/ios_art/analyze_snapshot_arm64
-          cp staged_tmp/ios_sim/LICENSE staged_tmp/ios_art/LICENSE
+          cp LICENSE staged_tmp/ios_art/LICENSE
           (cd staged_tmp/ios_art && zip -qry -X ../artifacts.zip Flutter.xcframework gen_snapshot_arm64 analyze_snapshot_arm64 LICENSE)
 
           cp -a staged_tmp/ios_dev/Flutter.framework staged_tmp/ios_bundle/
