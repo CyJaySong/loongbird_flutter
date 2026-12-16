@@ -168,6 +168,8 @@ jobs:
                 f'loongbird-ohos-arm64-tools-windows-x64-{rev}',
             ]
           else:
+            # Keep loongbird-macos-universal-release AFTER single-arch macOS shards so
+            # universal darwin-x64-release/{framework,gen_snapshot}.zip are always authoritative.
             artifact_names = [
                 f'loongbird-linux-host-release-{rev}',
                 f'loongbird-linux-arm64-host-release-{rev}',
@@ -178,6 +180,8 @@ jobs:
                 f'loongbird-windows-arm64-host-release-{rev}',
                 f'loongbird-macos-arm64-release-{rev}',
                 f'loongbird-macos-x64-release-{rev}',
+                f'loongbird-macos-universal-release-{rev}',
+                f'loongbird-macos-android-gen-snapshot-{rev}',
                 f'loongbird-ios-arm64-release-{rev}',
                 f'loongbird-android-engine-arm64-{rev}',
                 f'loongbird-android-engine-arm-{rev}',
@@ -211,6 +215,23 @@ jobs:
             raise SystemExit(f'Missing expected artifacts in strict mode: {missing}')
           if fetched == 0:
             raise SystemExit(f'No GHA artifacts found for engine revision {rev}')
+
+          if flavor == 'google':
+            import zipfile as _zf
+            gs_zip = staged_dir / f'flutter_infra_release/flutter/{rev}/darwin-x64-release/gen_snapshot.zip'
+            if gs_zip.is_file():
+              with _zf.ZipFile(gs_zip, 'r') as zf:
+                names = set(zf.namelist())
+              if not {'gen_snapshot_arm64', 'gen_snapshot_x64'}.issubset(names):
+                raise SystemExit(f'darwin-x64-release/gen_snapshot.zip is not universal (entries={sorted(names)})')
+            fw_zip = staged_dir / f'flutter_infra_release/flutter/{rev}/darwin-x64-release/framework.zip'
+            if fw_zip.is_file():
+              with _zf.ZipFile(fw_zip, 'r') as zf:
+                if not any('macos-arm64_x86_64/' in n for n in zf.namelist()):
+                  raise SystemExit('darwin-x64-release/framework.zip is missing universal macos-arm64_x86_64 slice')
+            ios_zip = staged_dir / f'flutter_infra_release/flutter/{rev}/ios-release/artifacts.zip'
+            if strict and not ios_zip.is_file():
+              raise SystemExit(f'Missing required ios-release/artifacts.zip in strict mode: {ios_zip}')
 
           snippet_path = Path('engine_artifacts_snippet.json').resolve()
           rc = uploader.upload_staged_dir_to_github_release(

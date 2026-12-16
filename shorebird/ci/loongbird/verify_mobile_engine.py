@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import shutil
 import stat
 import struct
@@ -305,22 +306,43 @@ def verify_ios(
     dart_sdk: Path,
     work: Path,
     platform_dill: Path | None = None,
+    patch_bin_override: Path | None = None,
 ) -> None:
     print("\n=== iOS ARM64 ENGINE, 2-PASS DD LINKER & BIDIFF VERIFICATION ===", flush=True)
     ios_base = artifacts_dir / f"flutter_infra_release/flutter/{rev}/ios-release"
-    fw_zip = ios_base / "ios-release-bundle.zip"
-    if not fw_zip.is_file():
-        raise RuntimeError(f"Missing iOS release bundle zip: {fw_zip}")
+    artifacts_zip = ios_base / "artifacts.zip"
+    bundle_zip = ios_base / "ios-release-bundle.zip"
+    if artifacts_zip.is_file():
+        fw_zip = artifacts_zip
+    elif bundle_zip.is_file():
+        fw_zip = bundle_zip
+    else:
+        raise RuntimeError(f"Missing iOS release archive (artifacts.zip or ios-release-bundle.zip) in {ios_base}")
 
     ios_dir = work / "ios_bundle"
     extract_zip(fw_zip, ios_dir)
 
-    flutter_bin = ios_dir / "Flutter.framework" / "Flutter"
-    if not flutter_bin.is_file():
-        matches = list(ios_dir.rglob("Flutter.framework/Flutter"))
-        if not matches:
-            raise RuntimeError(f"Flutter.framework/Flutter not found inside {fw_zip}")
-        flutter_bin = matches[0]
+    if fw_zip == artifacts_zip:
+        flutter_bin = ios_dir / "Flutter.xcframework" / "ios-arm64" / "Flutter.framework" / "Flutter"
+        sim_bin = ios_dir / "Flutter.xcframework" / "ios-arm64_x86_64-simulator" / "Flutter.framework" / "Flutter"
+        if not flutter_bin.is_file():
+            raise RuntimeError(f"Missing ios-arm64 Flutter.framework/Flutter inside {fw_zip}")
+        if not sim_bin.is_file():
+            raise RuntimeError(f"Missing ios-arm64_x86_64-simulator slice inside {fw_zip}")
+        dsym_zip = ios_base / "Flutter.framework.dSYM.zip"
+        if not dsym_zip.is_file() or dsym_zip.stat().st_size == 0:
+            raise RuntimeError(f"Missing or empty Flutter.framework.dSYM.zip: {dsym_zip}")
+        with zipfile.ZipFile(dsym_zip, "r") as zf:
+            if not any("Flutter.framework.dSYM/Contents/Resources/DWARF/Flutter" in n for n in zf.namelist()):
+                raise RuntimeError(f"Flutter.framework.dSYM.zip missing DWARF binary: {zf.namelist()[:10]}")
+        print(f"[ios] Verified Flutter.xcframework (device + simulator) & Flutter.framework.dSYM.zip ({dsym_zip.stat().st_size} B)", flush=True)
+    else:
+        flutter_bin = ios_dir / "Flutter.framework" / "Flutter"
+        if not flutter_bin.is_file():
+            matches = list(ios_dir.rglob("Flutter.framework/Flutter"))
+            if not matches:
+                raise RuntimeError(f"Flutter.framework/Flutter not found inside {fw_zip}")
+            flutter_bin = matches[0]
 
     archs = run_cmd(["lipo", "-archs", str(flutter_bin)]).strip().split()
     if "arm64" not in archs:
@@ -344,15 +366,30 @@ def verify_ios(
     gen_snapshot = ios_dir / "gen_snapshot_arm64"
     analyze_snapshot = ios_dir / "analyze_snapshot_arm64"
     aot_tools_dill = artifacts_dir / f"shorebird/{rev}/aot-tools.dill"
-    patch_dir = work / "patch_cli"
-    extract_zip(artifacts_dir / f"shorebird/{rev}/patch-darwin-arm64.zip", patch_dir)
-    patch_bin = patch_dir / "patch"
+    if patch_bin_override is not None:
+        patch_bin = patch_bin_override
+    else:
+        patch_dir = work / "patch_cli"
+        host_patch_name = "patch-darwin-x64.zip" if platform.machine() == "x86_64" else "patch-darwin-arm64.zip"
+        alt_patch_name = "patch-darwin-arm64.zip" if host_patch_name == "patch-darwin-x64.zip" else "patch-darwin-x64.zip"
+        patch_zip = artifacts_dir / f"shorebird/{rev}/{host_patch_name}"
+        if not patch_zip.is_file():
+            patch_zip = artifacts_dir / f"shorebird/{rev}/{alt_patch_name}"
+        extract_zip(patch_zip, patch_dir)
+        patch_bin = patch_dir / "patch"
 
     for p in (gen_snapshot, analyze_snapshot, aot_tools_dill, patch_bin):
         if not p.is_file():
             raise RuntimeError(f"Missing required iOS tool/artifact: {p}")
     for p in (gen_snapshot, analyze_snapshot, patch_bin):
         os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
+
+    if fw_zip == artifacts_zip:
+        for tool_bin in (gen_snapshot, analyze_snapshot):
+            tool_archs = set(run_cmd(["lipo", "-archs", str(tool_bin)]).strip().split())
+            if not {"arm64", "x86_64"}.issubset(tool_archs):
+                raise RuntimeError(f"{tool_bin.name} must be universal (arm64 + x86_64), got: {sorted(tool_archs)}")
+            print(f"[ios] {tool_bin.name} universal archs={sorted(tool_archs)}", flush=True)
 
     run_cmd([str(gen_snapshot), "--version"])
     base_dill, patch_dill = compile_aot_dills(dart_sdk, work, platform_dill=platform_dill)
@@ -454,9 +491,11 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--engine-rev", required=True)
     parser.add_argument("--dart-sdk", required=True)
     parser.add_argument("--platform-dill", default="")
+    parser.add_argument("--patch-bin", default="")
     args = parser.parse_args(argv)
 
     platform_dill = Path(args.platform_dill).resolve() if args.platform_dill else None
+    patch_bin_override = Path(args.patch_bin).resolve() if args.patch_bin else None
     with tempfile.TemporaryDirectory(prefix=f"lb_{args.target}_verify_") as tmp:
         work = Path(tmp)
         if args.target == "android":
@@ -468,6 +507,7 @@ def main(argv: list[str]) -> int:
                 Path(args.dart_sdk).resolve(),
                 work,
                 platform_dill=platform_dill,
+                patch_bin_override=patch_bin_override,
             )
     return 0
 

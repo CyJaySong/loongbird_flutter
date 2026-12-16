@@ -33,7 +33,7 @@ on:
           - linux-arm64
           - windows-arm64
       apple_android_targets:
-        description: 'Apple/Android 构建范围（all / none / macos-arm64 / macos-x64 / ios-arm64 / android）'
+        description: 'Apple/Android 构建范围（all / none / macos-arm64 / macos-x64 / macos-universal / macos-android / ios-arm64 / android）'
         type: choice
         default: all
         options:
@@ -41,6 +41,8 @@ on:
           - none
           - macos-arm64
           - macos-x64
+          - macos-universal
+          - macos-android
           - ios-arm64
           - android
       upstream_engine_rev:
