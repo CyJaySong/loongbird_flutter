@@ -43,7 +43,7 @@ on:
   workflow_dispatch:
     inputs:
       hosts:
-        description: '需要构建/验证的 OHOS 宿主机分片（all / linux / macos / macos-arm64 / macos-x64 / windows）'
+        description: '需要构建/验证的 OHOS 宿主机分片（all / linux / macos / macos-arm64 / macos-x64 / macos-universal / windows）'
         type: choice
         default: all
         options:
@@ -52,6 +52,7 @@ on:
           - macos
           - macos-arm64
           - macos-x64
+          - macos-universal
           - windows
       ohos_sdk_url:
         description: 'OpenHarmony 6.0-Release Linux/Windows SDK 压缩包地址'
@@ -542,14 +543,21 @@ jobs:
   ohos-macos-universal:
     if: >-
       ${{
-        (inputs.hosts == 'all' || inputs.hosts == 'macos') &&
-        needs.ohos-macos-arm64-tools.result == 'success' &&
-        needs.ohos-macos-x64-tools.result == 'success'
+        always() &&
+        !cancelled() &&
+        (
+          (inputs.hosts == 'macos-universal') ||
+          (
+            (inputs.hosts == 'all' || inputs.hosts == 'macos') &&
+            needs.ohos-macos-arm64-tools.result == 'success' &&
+            needs.ohos-macos-x64-tools.result == 'success'
+          )
+        )
       }}
     needs:
       - ohos-macos-arm64-tools
       - ohos-macos-x64-tools
-    runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
+    runs-on: macos-15-intel
     timeout-minutes: 15
     name: '🧬 OHOS macOS Universal Bundle (arm64 + x86_64 darwin-x64.zip)'
     steps:
@@ -563,11 +571,34 @@ jobs:
           ENGINE_REV="$(tr -d '[:space:]' < bin/internal/engine.version)"
           echo "ENGINE_REV=$ENGINE_REV" >> "$GITHUB_ENV"
 
-      - name: Download macOS ARM64 & x64 OHOS tool artifacts
-        uses: actions/download-artifact@v4
-        with:
-          pattern: loongbird-ohos-arm64-tools-darwin-*-${{ env.ENGINE_REV }}
-          path: downloaded_mac
+      - name: Download macOS ARM64 & x64 OHOS tool artifacts (current run or latest non-expired)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+        run: |
+          python3 - <<'PY'
+          import os, sys, tempfile
+          from pathlib import Path
+
+          sys.path.insert(0, str(Path('shorebird/ci/loongbird').resolve()))
+          import fetch_gha_artifacts as fetcher
+
+          rev = os.environ['ENGINE_REV'].strip()
+          repo = os.environ['GITHUB_REPOSITORY']
+          token = os.environ['GITHUB_TOKEN']
+          run_id = os.environ.get('CURRENT_RUN_ID') or None
+
+          for arch in ('arm64', 'x64'):
+            name = f'loongbird-ohos-arm64-tools-darwin-{arch}-{rev}'
+            art = fetcher._find_artifact(repo, token, name, run_id)
+            out_dir = Path(f'downloaded_mac/{name}').resolve()
+            out_dir.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory() as tmp:
+              zip_path = Path(tmp) / f'{name}.zip'
+              fetcher._download_zip(art['archive_download_url'], token, zip_path)
+              count = fetcher._extract_merge(zip_path, out_dir)
+            print(f'[ohos-universal] fetched {name} (id={art["id"]}, files={count})', flush=True)
+          PY
 
       - name: Create Universal macOS binaries (lipo arm64 + x86_64)
         run: |
