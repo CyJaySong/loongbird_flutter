@@ -89,7 +89,7 @@ jobs:
   macos-arm64:
     if: ${{ inputs.targets == 'all' || inputs.targets == 'macos-arm64' }}
     runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
-    timeout-minutes: 240
+    timeout-minutes: 330
     name: '🍎 macOS ARM64 Engine Build & 5-Run RSA-2048 Verification'
     steps:
       - name: Checkout loongbird_flutter
@@ -463,7 +463,20 @@ jobs:
     if: ${{ inputs.targets == 'all' || inputs.targets == 'macos-android' }}
     runs-on: ${{ inputs.macos_x64_runner || 'macos-15-intel' }}
     timeout-minutes: 240
-    name: '🤖 macOS Android 3-ABI Host gen_snapshot (universal arm64 + x86_64)'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cpu: arm64
+            out_dir: android_release_arm64
+            archive_subdir: android-arm64-release
+          - cpu: arm
+            out_dir: android_release
+            archive_subdir: android-arm-release
+          - cpu: x64
+            out_dir: android_release_x64
+            archive_subdir: android-x64-release
+    name: '🤖 macOS Android ${{ matrix.cpu }} Host gen_snapshot (universal arm64 + x86_64)'
     steps:
       - name: Checkout loongbird_flutter
         uses: actions/checkout@v4
@@ -481,50 +494,39 @@ jobs:
       - name: Setup sccache build cache
         uses: ./.github/actions/setup-build-cache
         with:
-          cache-scope: macos-android-gen-snapshot
-          cache-size: '2G'
+          cache-scope: macos-android-${{ matrix.cpu }}-gen-snapshot
+          cache-size: '1500M'
           enable-rust-cache: 'false'
 
-      - name: Build universal macOS host gen_snapshot for Android arm64, arm, x64
+      - name: Build universal macOS host gen_snapshot for Android ${{ matrix.cpu }}
         run: |
-          for spec in \
-            "arm64:android_release_arm64:android-arm64-release" \
-            "arm:android_release:android-arm-release" \
-            "x64:android_release_x64:android-x64-release"
-          do
-            IFS=: read -r cpu out_dir archive_subdir <<< "$spec"
-            echo "=== Building macOS host gen_snapshot for Android ${cpu} (${out_dir}) ==="
-            python3 shorebird/ci/loongbird/run_gn.py -- --android "--android-cpu=${cpu}" --runtime-mode=release
-            ninja -C "engine/src/out/${out_dir}" flutter/shell/platform/android:gen_snapshot
-            ZIP_PATH="engine/src/out/${out_dir}/zip_archives/${archive_subdir}/darwin-x64.zip"
-            test -f "$ZIP_PATH"
-            rm -rf "verify_gs_${cpu}"
-            mkdir -p "verify_gs_${cpu}"
-            unzip -q "$ZIP_PATH" -d "verify_gs_${cpu}"
-            chmod +x "verify_gs_${cpu}/gen_snapshot"
-            GS_ARCHS="$(lipo -archs "verify_gs_${cpu}/gen_snapshot")"
-            echo "[android-${cpu}] darwin-x64 gen_snapshot archs: $GS_ARCHS"
-            echo "$GS_ARCHS" | grep -q arm64
-            echo "$GS_ARCHS" | grep -q x86_64
-            "verify_gs_${cpu}/gen_snapshot" --version
-          done
+          python3 shorebird/ci/loongbird/run_gn.py -- --android "--android-cpu=${{ matrix.cpu }}" --runtime-mode=release
+          ninja -C "engine/src/out/${{ matrix.out_dir }}" flutter/shell/platform/android:gen_snapshot
+          ZIP_PATH="engine/src/out/${{ matrix.out_dir }}/zip_archives/${{ matrix.archive_subdir }}/darwin-x64.zip"
+          test -f "$ZIP_PATH"
+          mkdir -p verify_gs
+          unzip -q "$ZIP_PATH" -d verify_gs
+          chmod +x verify_gs/gen_snapshot
+          GS_ARCHS="$(lipo -archs verify_gs/gen_snapshot)"
+          echo "[android-${{ matrix.cpu }}] darwin-x64 gen_snapshot archs: $GS_ARCHS"
+          echo "$GS_ARCHS" | grep -q arm64
+          echo "$GS_ARCHS" | grep -q x86_64
+          verify_gs/gen_snapshot --version
 
       - name: Flush sccache stats
         if: always()
         uses: ./.github/actions/flush-sccache
 
-      - name: Stage macOS Android 3-ABI gen_snapshot artifacts
+      - name: Stage macOS Android ${{ matrix.cpu }} gen_snapshot artifact
         run: |
           python3 shorebird/ci/loongbird/upload_artifacts.py \
             --stage-dir staged_artifacts \
-            --map "engine/src/out/android_release_arm64/zip_archives/android-arm64-release/darwin-x64.zip=flutter_infra_release/flutter/${ENGINE_REV}/android-arm64-release/darwin-x64.zip" \
-            --map "engine/src/out/android_release/zip_archives/android-arm-release/darwin-x64.zip=flutter_infra_release/flutter/${ENGINE_REV}/android-arm-release/darwin-x64.zip" \
-            --map "engine/src/out/android_release_x64/zip_archives/android-x64-release/darwin-x64.zip=flutter_infra_release/flutter/${ENGINE_REV}/android-x64-release/darwin-x64.zip"
+            --map "engine/src/out/${{ matrix.out_dir }}/zip_archives/${{ matrix.archive_subdir }}/darwin-x64.zip=flutter_infra_release/flutter/${ENGINE_REV}/${{ matrix.archive_subdir }}/darwin-x64.zip"
 
       - name: Upload GitHub Actions artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: loongbird-macos-android-gen-snapshot-${{ env.ENGINE_REV }}
+          name: loongbird-macos-android-${{ matrix.cpu }}-${{ env.ENGINE_REV }}
           path: staged_artifacts
           retention-days: 14
 
