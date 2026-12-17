@@ -218,6 +218,11 @@ jobs:
           if fetched == 0:
             raise SystemExit(f'No GHA artifacts found for engine revision {rev}')
 
+          if strict:
+            patched_sdk = staged_dir / f'flutter_infra_release/flutter/{rev}/flutter_patched_sdk_product.zip'
+            if not patched_sdk.is_file():
+              raise SystemExit(f'Missing required flutter_patched_sdk_product.zip in strict mode: {patched_sdk}')
+
           if flavor == 'google':
             import zipfile as _zf
             gs_zip = staged_dir / f'flutter_infra_release/flutter/{rev}/darwin-x64-release/gen_snapshot.zip'
