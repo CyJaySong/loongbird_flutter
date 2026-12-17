@@ -170,6 +170,7 @@ jobs:
             --unuse-bisheng
 
           ninja -C engine/src/out/ohos_release_arm64 \
+            flutter/build/archives:flutter_patched_sdk \
             flutter/shell/platform/ohos:flutter_shell_native \
             flutter/shell/platform/ohos:gen_snapshot \
             flutter/shell/platform/ohos:analyze_snapshot \
@@ -208,6 +209,7 @@ jobs:
             --zip-file "engine/src/flutter/third_party/updater/target/release/patch=staged_tmp/patch-linux-x64.zip:patch" \
             --stage-dir staged_artifacts \
             --map "staged_tmp/ohos-arm64-release-libflutter.zip=flutter_infra_release/flutter/${ENGINE_REV}/ohos-arm64-release/ohos-arm64-release-libflutter.zip" \
+            --map "engine/src/out/ohos_release_arm64/zip_archives/flutter_patched_sdk_product.zip=flutter_infra_release/flutter/${ENGINE_REV}/flutter_patched_sdk_product.zip" \
             --map "staged_tmp/linux-x64.zip=flutter_infra_release/flutter/${ENGINE_REV}/ohos-arm64-release/linux-x64.zip" \
             --map "engine/src/out/ohos_release_arm64/aot-tools.dill=shorebird/${ENGINE_REV}/aot-tools.dill" \
             --map "staged_tmp/patch-linux-x64.zip=shorebird/${ENGINE_REV}/patch-linux-x64.zip" \

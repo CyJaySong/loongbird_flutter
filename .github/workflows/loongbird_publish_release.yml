@@ -213,6 +213,9 @@ jobs:
             raise SystemExit(f'No GHA artifacts found for engine revision {rev}')
 
           if strict and flavor == 'ohos':
+            patched_sdk = staged_dir / f'flutter_infra_release/flutter/{rev}/flutter_patched_sdk_product.zip'
+            if not patched_sdk.is_file():
+              raise SystemExit(f'Missing required flutter_patched_sdk_product.zip in strict mode: {patched_sdk}')
             ohos_sym = staged_dir / f'shorebird/{rev}/engine-symbols-ohos-arm64.sbsy.gz'
             if not ohos_sym.is_file():
               raise SystemExit(f'Missing required OHOS engine symbols in strict mode: {ohos_sym}')
