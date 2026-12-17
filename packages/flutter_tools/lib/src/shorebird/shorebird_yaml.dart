@@ -68,6 +68,7 @@ Map<String, dynamic> compileShorebirdYaml(
   copyIfSet('base_url');
   copyIfSet('auto_update');
   copyIfSet('patch_verification');
+  copyIfSet('crash_reporting');
   final String? shorebirdPublicKeyEnvVar = environment['SHOREBIRD_PUBLIC_KEY'];
   if (shorebirdPublicKeyEnvVar != null) {
     compiled['patch_public_key'] = shorebirdPublicKeyEnvVar;

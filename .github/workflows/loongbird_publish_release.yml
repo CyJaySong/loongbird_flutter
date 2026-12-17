@@ -234,6 +234,24 @@ jobs:
             ios_zip = staged_dir / f'flutter_infra_release/flutter/{rev}/ios-release/artifacts.zip'
             if strict and not ios_zip.is_file():
               raise SystemExit(f'Missing required ios-release/artifacts.zip in strict mode: {ios_zip}')
+            if strict:
+              for sym_name in (
+                  'engine-symbols-android-arm64.sbsy.gz',
+                  'engine-symbols-android-arm.sbsy.gz',
+                  'engine-symbols-android-x64.sbsy.gz',
+                  'engine-symbols-ios-arm64.sbsy.gz',
+                  'engine-symbols-macos-arm64.sbsy.gz',
+                  'engine-symbols-macos-x64.sbsy.gz',
+                  'engine-symbols-linux-x64.sbsy.gz',
+                  'engine-symbols-linux-arm64.sbsy.gz',
+              ):
+                sym_file = staged_dir / f'shorebird/{rev}/{sym_name}'
+                if not sym_file.is_file():
+                  raise SystemExit(f'Missing required engine symbols in strict mode: {sym_file}')
+          elif strict and flavor == 'ohos':
+            ohos_sym = staged_dir / f'shorebird/{rev}/engine-symbols-ohos-arm64.sbsy.gz'
+            if not ohos_sym.is_file():
+              raise SystemExit(f'Missing required OHOS engine symbols in strict mode: {ohos_sym}')
 
           snippet_path = Path('engine_artifacts_snippet.json').resolve()
           rc = uploader.upload_staged_dir_to_github_release(
@@ -243,6 +261,7 @@ jobs:
               tag_prefix='engine-',
               upstream_engine_rev=os.environ.get('UPSTREAM_REV', '').strip(),
               manifest_snippet_out=snippet_path,
+              flutter_revisions=[os.environ.get('GITHUB_SHA', '').strip()],
           )
           if rc == 0 and snippet_path.is_file():
             summary_file = os.environ.get('GITHUB_STEP_SUMMARY')

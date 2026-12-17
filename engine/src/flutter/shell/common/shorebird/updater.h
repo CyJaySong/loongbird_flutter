@@ -6,15 +6,53 @@
 #define FLUTTER_SHELL_COMMON_SHOREBIRD_UPDATER_H_
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace flutter {
 namespace shorebird {
+
+inline constexpr uint8_t kCrashImageRelease = 1;
+inline constexpr uint8_t kCrashImageVmcode = 2;
+inline constexpr uint8_t kCrashImageEngine = 3;
+inline constexpr size_t kMaxCrashFrames = 64;
+
+/// Frames read from `Dart_GetStackTracePcOffsets` per crash. Frames in no
+/// image (VM stubs, deferred units) are dropped, so this reads more than
+/// `kMaxCrashFrames` to fill the report. It is a bound, not a guarantee: a
+/// stack with more such frames than that near the top reports fewer.
+inline constexpr size_t kMaxRawCrashFrames = 4 * kMaxCrashFrames;
+static_assert(kMaxRawCrashFrames > kMaxCrashFrames);
+static_assert(kMaxCrashFrames <=
+              UINT8_MAX);  // SelectCrashFrames returns a uint8_t.
+
+/// `Dart_StackFrameImage` values, mirrored here so the selection below can be
+/// tested without the Dart VM. dart_vm_initializer.cc asserts they match.
+inline constexpr uint8_t kDartFrameImageIsolate = 1;
+inline constexpr uint8_t kDartFrameImageBase = 2;
+
+/// Picks the frames a Dart crash report carries from the `raw_count` frames
+/// `Dart_GetStackTracePcOffsets` returned, keeping their order: drops frames
+/// in no image and stops once `kMaxCrashFrames` are kept. Base frames are the
+/// release; isolate frames are the patch when one is booted, else the
+/// release. Writes up to `kMaxCrashFrames` entries to `out_kinds` and
+/// `out_offsets` and returns how many.
+uint8_t SelectCrashFrames(const uint8_t* raw_images,
+                          const uint64_t* raw_offsets,
+                          size_t raw_count,
+                          bool patch_booted,
+                          uint8_t* out_kinds,
+                          uint64_t* out_offsets);
+
+/// Extracts up to `kMaxCrashFrames` virtual PC offsets from a Dart
+/// non-symbolic stack trace (`#NN ... virt <hex>`).
+std::vector<uint64_t> ParseVirtPcOffsets(std::string_view stack_trace);
 
 /// File callbacks for iOS patch loading.
 /// Mirrors the FileCallbacks struct from the Rust updater.
@@ -112,6 +150,22 @@ class Updater {
   virtual bool ShouldAutoUpdate() = 0;
   virtual void StartUpdateThread() = 0;
 
+  /// Notify the updater that iOS protected data became available after unlock.
+  virtual void ProtectedDataAvailable() {}
+
+  /// Returns the patch number booted by this launch, or 0 for the base release.
+  virtual uintptr_t CurrentBootPatchNumber() { return 0; }
+
+  /// Whether crash reporting is enabled for this app (`crash_reporting: true`).
+  virtual bool IsCrashReportingEnabled() { return false; }
+
+  /// Records a crash report (`SBCR v1`) in the updater for next-launch upload.
+  virtual void ReportCrash(int32_t exception_class_id,
+                           uint8_t signal,
+                           uint8_t frame_count,
+                           const uint8_t* image_kinds,
+                           const uint64_t* pc_offsets) {}
+
   // Singleton access
   static Updater& Instance();
 
@@ -177,8 +231,24 @@ class RealUpdater : public Updater {
   void DoReportLaunchFailure() override;
   bool ShouldAutoUpdate() override;
   void StartUpdateThread() override;
+  void ProtectedDataAvailable() override;
+  uintptr_t CurrentBootPatchNumber() override;
+  bool IsCrashReportingEnabled() override;
+  void ReportCrash(int32_t exception_class_id,
+                   uint8_t signal,
+                   uint8_t frame_count,
+                   const uint8_t* image_kinds,
+                   const uint64_t* pc_offsets) override;
 };
 #endif  // SHOREBIRD_PLATFORM_SUPPORTED
+
+/// Recorded crash report captured by MockUpdater in unit tests.
+struct CrashReport {
+  int32_t exception_class_id = 0;
+  uint8_t signal = 0;
+  std::vector<uint8_t> image_kinds;
+  std::vector<uint64_t> pc_offsets;
+};
 
 /// Mock implementation for testing.
 /// Tracks call counts and can be queried to verify behavior.
@@ -196,6 +266,13 @@ class MockUpdater : public Updater {
   void DoReportLaunchFailure() override;
   bool ShouldAutoUpdate() override;
   void StartUpdateThread() override;
+  uintptr_t CurrentBootPatchNumber() override;
+  bool IsCrashReportingEnabled() override;
+  void ReportCrash(int32_t exception_class_id,
+                   uint8_t signal,
+                   uint8_t frame_count,
+                   const uint8_t* image_kinds,
+                   const uint64_t* pc_offsets) override;
 
   // Test accessors
   int init_count() const { return init_count_; }
@@ -205,6 +282,9 @@ class MockUpdater : public Updater {
   int launch_failure_count() const { return launch_failure_count_; }
   int start_update_thread_count() const { return start_update_thread_count_; }
   const std::vector<std::string>& call_log() const { return call_log_; }
+  const std::vector<CrashReport>& crash_reports() const {
+    return crash_reports_;
+  }
 
   // Last init parameters (for verification)
   const std::string& last_release_version() const {
@@ -215,6 +295,12 @@ class MockUpdater : public Updater {
   // Test configuration
   void set_init_result(bool value) { init_result_ = value; }
   void set_should_auto_update(bool value) { should_auto_update_ = value; }
+  void set_current_boot_patch_number(uintptr_t patch_number) {
+    current_boot_patch_number_ = patch_number;
+  }
+  void set_crash_reporting_enabled(bool enabled) {
+    crash_reporting_enabled_ = enabled;
+  }
   void set_next_boot_patch_path(const std::string& path) {
     next_boot_patch_path_ = path;
   }
@@ -234,10 +320,13 @@ class MockUpdater : public Updater {
   int start_update_thread_count_ = 0;
   bool init_result_ = true;
   bool should_auto_update_ = false;
+  uintptr_t current_boot_patch_number_ = 0;
+  bool crash_reporting_enabled_ = false;
   std::string next_boot_patch_path_;
   std::string next_boot_patch_assets_dir_;
   std::string last_release_version_;
   std::string last_yaml_config_;
+  std::vector<CrashReport> crash_reports_;
   std::vector<std::string> call_log_;
 };
 

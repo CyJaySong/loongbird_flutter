@@ -649,6 +649,12 @@ class PlatformConfigurationNativeApi {
 
   static void SetNeedsReportTimings(bool value);
 
+  using FlutterErrorReporter = void (*)(Dart_Handle exception,
+                                        Dart_Handle stack_trace);
+  static void SetFlutterErrorReporter(FlutterErrorReporter reporter);
+  static void ReportFlutterError(Dart_Handle exception,
+                                 Dart_Handle stack_trace);
+
   static Dart_Handle GetPersistentIsolateData();
 
   static Dart_Handle ComputePlatformResolvedLocale(

@@ -17,11 +17,11 @@ vars = {
   'llvm_git': 'https://llvm.googlesource.com',
   'skia_revision': 'e9ed4fc9f1544c58d8a9347c1fc9471d8dd7c465',
   # Loongbird dart-sdk and updater forks (reconstructed Shorebird-compatible Dart 3.12.2).
-  "dart_sdk_revision": "05185b1e26d6ade3d610a1decbe03e6ccc19541b",
+  "dart_sdk_revision": "8b54a0de10b40b5a9dda9017f72d8d80cb089d14",
   "dart_sdk_git": "https://github.com/CyJaySong/loongbird_dart_sdk.git",
   "updater_git": "https://github.com/CyJaySong/loongbird_updater.git",
   # Based on e223ff5 (Engine HTTP/BoringSSL callbacks + asset patching) + OHOS support.
-  "updater_rev": "4aa47dd9f81cc54dd5b6a6aee01046bfa1c2eaa1",
+  "updater_rev": "0a949f0ff4c07536cdf711ebd7f5bf402aee3d95",
 
   # WARNING: DO NOT EDIT canvaskit_cipd_instance MANUALLY
   # See `lib/web_ui/README.md` for how to roll CanvasKit to a new version.

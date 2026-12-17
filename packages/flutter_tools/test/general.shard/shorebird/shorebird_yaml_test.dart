@@ -109,5 +109,60 @@ base_url: https://example.com
       expect(yamlMap['auto_update'], false);
       expect(yamlMap['base_url'], 'https://example.com');
     });
+    test('copies crash_reporting true and false and omits when unset', () {
+      final YamlDocument withTrue = loadYamlDocument('''
+app_id: 1-a
+crash_reporting: true
+''');
+      expect(
+        compileShorebirdYaml(
+          withTrue.contents as YamlMap,
+          flavor: null,
+          environment: <String, String>{},
+        ),
+        <String, dynamic>{'app_id': '1-a', 'crash_reporting': true},
+      );
+
+      final YamlDocument withFalse = loadYamlDocument('''
+app_id: 1-a
+crash_reporting: false
+''');
+      expect(
+        compileShorebirdYaml(
+          withFalse.contents as YamlMap,
+          flavor: null,
+          environment: <String, String>{},
+        ),
+        <String, dynamic>{'app_id': '1-a', 'crash_reporting': false},
+      );
+
+      final YamlDocument withoutKey = loadYamlDocument('''
+app_id: 1-a
+''');
+      final Map<String, dynamic> compiledUnset = compileShorebirdYaml(
+        withoutKey.contents as YamlMap,
+        flavor: null,
+        environment: <String, String>{},
+      );
+      expect(compiledUnset, <String, dynamic>{'app_id': '1-a'});
+      expect(compiledUnset.containsKey('crash_reporting'), isFalse);
+    });
+    test('updateShorebirdYaml preserves crash_reporting in place', () {
+      final Directory tempDir = Directory.systemTemp.createTempSync('shorebird_yaml_test.');
+      addTearDown(() => tempDir.deleteSync(recursive: true));
+      final File tempFile = File('${tempDir.path}/shorebird.yaml');
+
+      for (final bool value in <bool>[true, false]) {
+        tempFile.writeAsStringSync('''
+app_id: 1-a
+crash_reporting: $value
+''');
+        updateShorebirdYaml(null, tempFile.path, environment: <String, String>{});
+        final YamlDocument updated = loadYamlDocument(tempFile.readAsStringSync());
+        final YamlMap yamlMap = updated.contents as YamlMap;
+        expect(yamlMap['app_id'], '1-a');
+        expect(yamlMap['crash_reporting'], value);
+      }
+    });
   });
 }

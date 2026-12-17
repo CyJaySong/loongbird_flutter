@@ -15,6 +15,7 @@
 #include "flutter/fml/build_config.h"
 #include "flutter/fml/paths.h"
 #include "flutter/shell/common/shorebird/shorebird.h"
+#include "flutter/shell/common/shorebird/updater.h"
 #include "flutter/shell/common/switches.h"
 #import "flutter/shell/platform/darwin/common/InternalFlutterSwiftCommon/InternalFlutterSwiftCommon.h"
 #include "flutter/shell/platform/darwin/common/command_line.h"
@@ -39,6 +40,26 @@ static BOOL DoesHardwareSupportWideGamut() {
     result = [device supportsFamily:MTLGPUFamilyApple2];
   });
   return result;
+}
+
+static void ObserveShorebirdProtectedData() {
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    void (^notify)(NSNotification*) = ^(NSNotification* note) {
+      dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        flutter::shorebird::Updater::Instance().ProtectedDataAvailable();
+      });
+    };
+    NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
+    [center addObserverForName:UIApplicationProtectedDataDidBecomeAvailable
+                        object:nil
+                         queue:nil
+                    usingBlock:notify];
+    [center addObserverForName:UIApplicationWillEnterForegroundNotification
+                        object:nil
+                         queue:nil
+                    usingBlock:notify];
+  });
 }
 
 flutter::Settings FLTDefaultSettingsForBundle(NSBundle* bundle, NSProcessInfo* processInfoOrNil) {
@@ -181,6 +202,7 @@ flutter::Settings FLTDefaultSettingsForBundle(NSBundle* bundle, NSProcessInfo* p
     //   between releases and data that does not. iOS does not make this distinction.
     flutter::ConfigureShorebird(cache_path, cache_path, settings, shorebirdYamlContents.UTF8String,
                                 appVersion.UTF8String, appBuildNumber.UTF8String);
+    ObserveShorebirdProtectedData();
   } else {
     NSLog(@"Failed to find shorebird.yaml, not starting updater.");
   }

@@ -4,12 +4,18 @@
 
 #include "flutter/runtime/dart_vm_initializer.h"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
+#include <cstdint>
+#include <string>
 
 #include "flutter/fml/logging.h"
 #include "flutter/fml/trace_event.h"
 #include "flutter/lib/ui/ui_dart_state.h"
 #include "flutter/lib/ui/window/platform_configuration.h"
+#include "flutter/runtime/dart_isolate.h"
+#include "flutter/shell/common/shorebird/updater.h"
 #include "third_party/tonic/converter/dart_converter.h"
 #include "third_party/tonic/logging/dart_error.h"
 
@@ -41,8 +47,63 @@ void LogUnhandledException(Dart_Handle exception_handle,
                  << stack_trace;
 }
 
-void ReportUnhandledException(Dart_Handle exception_handle,
+void ReportShorebirdDartCrash(Dart_Handle exception_handle,
                               Dart_Handle stack_trace_handle) {
+  auto& updater = flutter::shorebird::Updater::Instance();
+  if (!updater.IsCrashReportingEnabled()) {
+    return;
+  }
+  const int32_t exception_class_id =
+      (!Dart_IsNull(exception_handle) && !Dart_IsError(exception_handle))
+          ? Dart_GetExceptionClassId(exception_handle)
+          : 0;
+  namespace sb = flutter::shorebird;
+  static_assert(sb::kDartFrameImageIsolate == Dart_StackFrameImage_Isolate);
+  static_assert(sb::kDartFrameImageBase == Dart_StackFrameImage_Base);
+  std::array<uint64_t, sb::kMaxRawCrashFrames> raw_offsets;
+  std::array<uint8_t, sb::kMaxRawCrashFrames> raw_images;
+  intptr_t raw_count = 0;
+  if (!Dart_IsNull(stack_trace_handle) && !Dart_IsError(stack_trace_handle)) {
+    raw_count = Dart_GetStackTracePcOffsets(
+        stack_trace_handle, raw_offsets.data(), raw_images.data(),
+        static_cast<intptr_t>(sb::kMaxRawCrashFrames));
+  }
+  std::array<uint64_t, sb::kMaxCrashFrames> pc_offsets;
+  std::array<uint8_t, sb::kMaxCrashFrames> image_kinds;
+  const uint8_t frame_count = sb::SelectCrashFrames(
+      raw_images.data(), raw_offsets.data(),
+      static_cast<size_t>(std::clamp<intptr_t>(
+          raw_count, 0, static_cast<intptr_t>(sb::kMaxRawCrashFrames))),
+      updater.CurrentBootPatchNumber() > 0, image_kinds.data(),
+      pc_offsets.data());
+  updater.ReportCrash(exception_class_id, /*signal=*/0, frame_count,
+                      frame_count > 0 ? image_kinds.data() : nullptr,
+                      frame_count > 0 ? pc_offsets.data() : nullptr);
+}
+
+void ReportIsolateUnhandledException(Dart_Handle error,
+                                     bool has_error_listener) {
+  if (!Dart_IsUnhandledExceptionError(error)) {
+    return;
+  }
+  if (has_error_listener) {
+    auto* state = flutter::UIDartState::Current();
+    const bool is_root_isolate =
+        state && static_cast<flutter::DartIsolate*>(state)->IsRootIsolate();
+    if (!is_root_isolate) {
+      return;
+    }
+  }
+  ReportShorebirdDartCrash(Dart_ErrorGetException(error),
+                           Dart_ErrorGetStackTrace(error));
+}
+
+void ReportUnhandledException(Dart_Handle exception_handle,
+                              Dart_Handle stack_trace_handle,
+                              bool from_message_handler) {
+  if (!from_message_handler) {
+    ReportShorebirdDartCrash(exception_handle, stack_trace_handle);
+  }
   // Hooks.dart will call the error handler on PlatformDispatcher if it is
   // not null. If it is null, returns false, fall into the !handled branch
   // below and log.
@@ -107,6 +168,9 @@ void DartVMInitializer::Initialize(Dart_InitializeParams* params,
 
   fml::TimePoint::SetClockSource(flutter::DartTimelineTicksSinceEpoch);
   tonic::SetUnhandledExceptionReporter(&ReportUnhandledException);
+  Dart_SetUnhandledExceptionCallback(&ReportIsolateUnhandledException);
+  flutter::PlatformConfigurationNativeApi::SetFlutterErrorReporter(
+      &ReportShorebirdDartCrash);
 }
 
 void DartVMInitializer::Cleanup() {
@@ -129,6 +193,8 @@ void DartVMInitializer::Cleanup() {
   // Dart-owned threads to shut down.  If one of those threads invokes an engine
   // callback that calls LogDartTimelineEvent while the Dart_Cleanup thread owns
   // the lock, then Dart_Cleanup would deadlock.
+  Dart_SetUnhandledExceptionCallback(nullptr);
+  flutter::PlatformConfigurationNativeApi::SetFlutterErrorReporter(nullptr);
   gDartInitialized = false;
 
   char* error = Dart_Cleanup();
