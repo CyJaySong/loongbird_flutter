@@ -29,8 +29,18 @@ def merge_manifest(target_path: Path, snippet_path: Path) -> dict:
 
   engines = existing.setdefault('engines', {})
   for rev, spec in snippet.get('engines', {}).items():
+    prev = engines.get(rev, {}) if isinstance(engines.get(rev), dict) else {}
     merged_spec = dict(spec)
     merged_spec['artifacts'] = sorted(set(spec.get('artifacts', [])))
+    combined_flutter_revs = sorted(
+        {
+            r.strip()
+            for r in (list(prev.get('flutter_revisions', [])) + list(spec.get('flutter_revisions', [])))
+            if isinstance(r, str) and r.strip()
+        }
+    )
+    if combined_flutter_revs:
+      merged_spec['flutter_revisions'] = combined_flutter_revs
     engines[rev] = merged_spec
 
   ordered = {

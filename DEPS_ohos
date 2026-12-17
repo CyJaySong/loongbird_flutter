@@ -19,9 +19,9 @@ vars = {
   'skia_revision': 'eee3b92dc39367e7f14917eae331a358a1276b98',
   # Loongbird OHOS dart-sdk and updater fork revisions (Flutter 3.44.9 / Dart 3.12.2).
   'dart_sdk_git': 'https://github.com/CyJaySong/loongbird_dart_sdk.git',
-  'dart_sdk_revision': 'fb014ade4117c09c890567a4dbc9797734b5d882',
+  'dart_sdk_revision': '8e322b46ed99f56a29a747553e2c4907e6ef142f',
   'updater_git': 'https://github.com/CyJaySong/loongbird_updater.git',
-  'updater_rev': '4aa47dd9f81cc54dd5b6a6aee01046bfa1c2eaa1',
+  'updater_rev': '0a949f0ff4c07536cdf711ebd7f5bf402aee3d95',
 
   # WARNING: DO NOT EDIT canvaskit_cipd_instance MANUALLY
   # See `lib/web_ui/README.md` for how to roll CanvasKit to a new version.

@@ -455,6 +455,7 @@ def build_engine_manifest_snippet(
     engine_rev: str,
     tag_prefix: str = 'engine-',
     upstream_engine_rev: str = '',
+    flutter_revisions: list[str] | None = None,
 ) -> dict:
   """Build a loongbird/bin/internal/engine_artifacts.json engine entry."""
   rel_paths = sorted(
@@ -468,6 +469,9 @@ def build_engine_manifest_snippet(
       'release_tag': f'{tag_prefix}{engine_rev}',
       'artifacts': rel_paths,
   }
+  cleaned_revs = sorted({r.strip() for r in (flutter_revisions or []) if r and r.strip()})
+  if cleaned_revs:
+    entry['flutter_revisions'] = cleaned_revs
   return {
       'schema_version': 1,
       'engines': {
@@ -483,6 +487,7 @@ def upload_staged_dir_to_github_release(
     tag_prefix: str = 'engine-',
     upstream_engine_rev: str = '',
     manifest_snippet_out: Path | None = None,
+    flutter_revisions: list[str] | None = None,
 ) -> int:
   files = sorted(p for p in stage_dir.rglob('*') if p.is_file())
   if not files:
@@ -541,6 +546,7 @@ def upload_staged_dir_to_github_release(
         engine_rev,
         tag_prefix=tag_prefix,
         upstream_engine_rev=upstream_engine_rev,
+        flutter_revisions=flutter_revisions,
     )
     manifest_snippet_out.parent.mkdir(parents=True, exist_ok=True)
     manifest_snippet_out.write_text(

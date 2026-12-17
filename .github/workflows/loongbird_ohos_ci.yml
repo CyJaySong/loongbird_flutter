@@ -195,6 +195,14 @@ jobs:
           chmod +x staged_tmp/linux_tools/gen_snapshot staged_tmp/linux_tools/analyze_snapshot
           (cd staged_tmp/linux_tools && zip -q ../linux-x64.zip gen_snapshot analyze_snapshot)
 
+          python3 shorebird/ci/loongbird/extract_engine_sbsy.py \
+            --input engine/src/out/ohos_release_arm64/so.unstripped/libflutter.so \
+            --input engine/src/out/ohos_release_arm64/lib.unstripped/libflutter.so \
+            --input engine/src/out/ohos_release_arm64/libflutter.so \
+            --output staged_tmp/engine-symbols-ohos-arm64.sbsy.gz \
+            --require-symbol "Engine::Run" \
+            --require-symbol "shorebird_report_crash"
+
           python3 shorebird/ci/loongbird/upload_artifacts.py \
             --zip-file "engine/src/out/ohos_release_arm64/libflutter.so=staged_tmp/ohos-arm64-release-libflutter.zip:libflutter.so" \
             --zip-file "engine/src/flutter/third_party/updater/target/release/patch=staged_tmp/patch-linux-x64.zip:patch" \
@@ -202,7 +210,8 @@ jobs:
             --map "staged_tmp/ohos-arm64-release-libflutter.zip=flutter_infra_release/flutter/${ENGINE_REV}/ohos-arm64-release/ohos-arm64-release-libflutter.zip" \
             --map "staged_tmp/linux-x64.zip=flutter_infra_release/flutter/${ENGINE_REV}/ohos-arm64-release/linux-x64.zip" \
             --map "engine/src/out/ohos_release_arm64/aot-tools.dill=shorebird/${ENGINE_REV}/aot-tools.dill" \
-            --map "staged_tmp/patch-linux-x64.zip=shorebird/${ENGINE_REV}/patch-linux-x64.zip"
+            --map "staged_tmp/patch-linux-x64.zip=shorebird/${ENGINE_REV}/patch-linux-x64.zip" \
+            --map "staged_tmp/engine-symbols-ohos-arm64.sbsy.gz=shorebird/${ENGINE_REV}/engine-symbols-ohos-arm64.sbsy.gz"
 
       - name: Upload GitHub Actions artifacts
         uses: actions/upload-artifact@v4

@@ -212,6 +212,11 @@ jobs:
           if fetched == 0:
             raise SystemExit(f'No GHA artifacts found for engine revision {rev}')
 
+          if strict and flavor == 'ohos':
+            ohos_sym = staged_dir / f'shorebird/{rev}/engine-symbols-ohos-arm64.sbsy.gz'
+            if not ohos_sym.is_file():
+              raise SystemExit(f'Missing required OHOS engine symbols in strict mode: {ohos_sym}')
+
           snippet_path = Path('engine_artifacts_snippet.json').resolve()
           rc = uploader.upload_staged_dir_to_github_release(
               staged_dir,
@@ -220,6 +225,7 @@ jobs:
               tag_prefix='engine-',
               upstream_engine_rev=os.environ.get('UPSTREAM_REV', '').strip(),
               manifest_snippet_out=snippet_path,
+              flutter_revisions=[os.environ.get('GITHUB_SHA', '').strip()],
           )
           if rc == 0 and snippet_path.is_file():
             summary_file = os.environ.get('GITHUB_STEP_SUMMARY')
