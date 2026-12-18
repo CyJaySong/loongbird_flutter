@@ -19,7 +19,7 @@ vars = {
   'skia_revision': 'eee3b92dc39367e7f14917eae331a358a1276b98',
   # Loongbird OHOS dart-sdk and updater fork revisions (Flutter 3.44.9 / Dart 3.12.2).
   'dart_sdk_git': 'https://github.com/CyJaySong/loongbird_dart_sdk.git',
-  'dart_sdk_revision': '8e322b46ed99f56a29a747553e2c4907e6ef142f',
+  'dart_sdk_revision': '0af4ea3c098a34721e47fb539bf3465a715bec7a',
   'updater_git': 'https://github.com/CyJaySong/loongbird_updater.git',
   'updater_rev': '0a949f0ff4c07536cdf711ebd7f5bf402aee3d95',
 
