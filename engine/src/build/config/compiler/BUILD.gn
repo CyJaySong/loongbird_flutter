@@ -981,11 +981,16 @@ if (is_win) {
 
   if (is_android) {
     if (!using_sanitizer && !enable_profiling) {
-      if (current_cpu == "arm64") {
+      if (current_cpu == "arm64" || current_cpu == "x64") {
         common_optimize_on_cflags += [ "-fno-omit-frame-pointer" ]
       } else {
         common_optimize_on_cflags += [ "-fomit-frame-pointer" ]
       }
+    }
+  } else if (is_linux) {
+    if (!using_sanitizer && !enable_profiling &&
+        (current_cpu == "x64" || current_cpu == "arm64")) {
+      common_optimize_on_cflags += [ "-fno-omit-frame-pointer" ]
     }
   }
 
@@ -1064,7 +1069,7 @@ config("no_optimize") {
       "-ffunction-sections",
     ]
     if (!using_sanitizer && !enable_profiling) {
-      if (current_cpu == "arm64") {
+      if (current_cpu == "arm64" || current_cpu == "x64") {
         cflags += [ "-fno-omit-frame-pointer" ]
       } else {
         cflags += [ "-fomit-frame-pointer" ]

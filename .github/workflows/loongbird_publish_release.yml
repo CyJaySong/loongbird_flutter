@@ -249,6 +249,8 @@ jobs:
                   'engine-symbols-macos-x64.sbsy.gz',
                   'engine-symbols-linux-x64.sbsy.gz',
                   'engine-symbols-linux-arm64.sbsy.gz',
+                  'engine-symbols-windows-x64.sbsy.gz',
+                  'engine-symbols-windows-arm64.sbsy.gz',
               ):
                 sym_file = staged_dir / f'shorebird/{rev}/{sym_name}'
                 if not sym_file.is_file():

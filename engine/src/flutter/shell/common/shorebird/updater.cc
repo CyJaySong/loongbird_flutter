@@ -272,6 +272,14 @@ void RealUpdater::ReportCrash(int32_t exception_class_id,
   shorebird_report_crash(exception_class_id, signal, frame_count, image_kinds,
                          pc_offsets);
 }
+
+void RealUpdater::RegisterAotImage(const std::string& elf_path,
+                                   const uint8_t* isolate_instructions) {
+  if (elf_path.empty() || isolate_instructions == nullptr) {
+    return;
+  }
+  shorebird_register_aot_image(elf_path.c_str(), isolate_instructions);
+}
 #endif  // SHOREBIRD_PLATFORM_SUPPORTED
 
 // MockUpdater implementation - for testing

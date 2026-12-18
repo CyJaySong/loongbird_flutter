@@ -349,6 +349,12 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
+          python shorebird/ci/loongbird/extract_engine_sbsy.py `
+            --input engine/src/out/host_release/flutter_windows.dll.pdb `
+            --output staged_tmp/engine-symbols-windows-x64.sbsy.gz `
+            --require-symbol "Engine::Run" `
+            --require-symbol "shorebird_report_crash"
+
           python shorebird/ci/loongbird/upload_artifacts.py `
             --zip-dir "engine/src/out/host_release/dart-sdk=staged_tmp/dart-sdk-windows-x64.zip:dart-sdk" `
             --zip-file "engine/src/flutter/third_party/updater/target/release/patch.exe=staged_tmp/patch-windows-x64.zip:patch.exe" `
@@ -356,7 +362,8 @@ jobs:
             --map "staged_tmp/dart-sdk-windows-x64.zip=flutter_infra_release/flutter/$env:ENGINE_REV/dart-sdk-windows-x64.zip" `
             --map "engine/src/out/host_release/zip_archives/flutter_patched_sdk_product.zip=flutter_infra_release/flutter/$env:ENGINE_REV/flutter_patched_sdk_product.zip" `
             --map "engine/src/out/host_release/zip_archives/windows-x64-release/windows-x64-flutter.zip=flutter_infra_release/flutter/$env:ENGINE_REV/windows-x64-release/windows-x64-flutter.zip" `
-            --map "staged_tmp/patch-windows-x64.zip=shorebird/$env:ENGINE_REV/patch-windows-x64.zip"
+            --map "staged_tmp/patch-windows-x64.zip=shorebird/$env:ENGINE_REV/patch-windows-x64.zip" `
+            --map "staged_tmp/engine-symbols-windows-x64.sbsy.gz=shorebird/$env:ENGINE_REV/engine-symbols-windows-x64.sbsy.gz"
 
       - name: Upload GitHub Actions artifacts
         uses: actions/upload-artifact@v4
@@ -896,6 +903,12 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
+          python shorebird/ci/loongbird/extract_engine_sbsy.py `
+            --input engine/src/out/host_release_arm64/flutter_windows.dll.pdb `
+            --output staged_tmp/engine-symbols-windows-arm64.sbsy.gz `
+            --require-symbol "Engine::Run" `
+            --require-symbol "shorebird_report_crash"
+
           python shorebird/ci/loongbird/upload_artifacts.py `
             --zip-dir "engine/src/out/host_release_arm64/dart-sdk=staged_tmp/dart-sdk-windows-arm64.zip:dart-sdk" `
             --zip-file "engine/src/flutter/third_party/updater/target/aarch64-pc-windows-msvc/release/patch.exe=staged_tmp/patch-windows-arm64.zip:patch.exe" `
@@ -903,7 +916,8 @@ jobs:
             --map "staged_tmp/dart-sdk-windows-arm64.zip=flutter_infra_release/flutter/$env:ENGINE_REV/dart-sdk-windows-arm64.zip" `
             --map "engine/src/out/host_release_arm64/zip_archives/flutter_patched_sdk_product.zip=flutter_infra_release/flutter/$env:ENGINE_REV/flutter_patched_sdk_product.zip" `
             --map "engine/src/out/host_release_arm64/zip_archives/windows-arm64-release/windows-arm64-flutter.zip=flutter_infra_release/flutter/$env:ENGINE_REV/windows-arm64-release/windows-arm64-flutter.zip" `
-            --map "staged_tmp/patch-windows-arm64.zip=shorebird/$env:ENGINE_REV/patch-windows-arm64.zip"
+            --map "staged_tmp/patch-windows-arm64.zip=shorebird/$env:ENGINE_REV/patch-windows-arm64.zip" `
+            --map "staged_tmp/engine-symbols-windows-arm64.sbsy.gz=shorebird/$env:ENGINE_REV/engine-symbols-windows-arm64.sbsy.gz"
 
       - name: Upload GitHub Actions artifacts
         uses: actions/upload-artifact@v4

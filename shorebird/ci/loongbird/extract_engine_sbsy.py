@@ -6,6 +6,9 @@ Supports:
     via `.symtab` (`STT_FUNC`, non-zero size, image-relative virtual addresses).
   - Mach-O 64-bit single-arch and FAT/universal binaries & dSYMs (iOS, macOS)
     via `LC_SYMTAB` in executable `__TEXT` sections shifted by `-__TEXT.vmaddr`.
+  - Microsoft PDB 7.00 (MSF) debug symbol files (Windows x64 / ARM64)
+    via DBI module `S_*PROC32` records merged with `SymRecordStream` `S_PUB32`
+    public symbols in executable PE sections (image-relative RVAs).
 
 Optionally batch-demangles C++ / Rust symbols via `llvm-cxxfilt` or `c++filt`
 when available, compresses the output as deterministic gzip (`.sbsy.gz`), and
@@ -56,6 +59,16 @@ N_TYPE = 0x0E
 N_SECT = 0x0E
 
 MACHO_TEMP_LABEL_RE = re.compile(r'^(?:[lL]tmp\d+|_?[lL]tmp\d+|GCC_except_table\d*|_?GCC_except_table\d*)$')
+
+# Microsoft PDB 7.00 (MSF) constants
+PDB_MAGIC = b'Microsoft C/C++ MSF 7.00\r\n\x1aDS\x00\x00\x00'
+PE_SCN_MEM_EXECUTE = 0x20000000
+CV_S_PUB32 = 0x110E
+CV_S_LPROC32 = 0x110F
+CV_S_GPROC32 = 0x1110
+CV_S_LPROC32_ID = 0x1146
+CV_S_GPROC32_ID = 0x1147
+CV_PROC32_KINDS = (CV_S_LPROC32, CV_S_GPROC32, CV_S_LPROC32_ID, CV_S_GPROC32_ID)
 
 
 def _read_cstr(buf: bytes, offset: int) -> str:
@@ -266,6 +279,297 @@ def _extract_macho_ranges(data: bytes, arch: str | None) -> list[tuple[int, int,
       ranges.append((rel_start, size, name))
 
   return ranges
+
+
+def _merge_fallback_ranges(
+    primary: list[tuple[int, int, str]],
+    fallback: list[tuple[int, int, str]],
+) -> list[tuple[int, int, str]]:
+  """Keep all primary ranges and add non-overlapping fallback ranges."""
+  if not primary:
+    return fallback
+  if not fallback:
+    return primary
+
+  sorted_primary = sorted(primary, key=lambda r: (r[0], -r[1]))
+  # Deduplicate identical starts in primary and clamp overlaps.
+  clean_primary: list[tuple[int, int, str]] = []
+  for start, size, name in sorted_primary:
+    if size <= 0 or not name:
+      continue
+    if clean_primary and clean_primary[-1][0] == start:
+      continue
+    clean_primary.append((start, size, name))
+
+  merged = list(clean_primary)
+  sorted_fallback = sorted(fallback, key=lambda r: (r[0], -r[1]))
+  p_idx = 0
+  max_p_end = 0
+  for start, size, name in sorted_fallback:
+    if size <= 0 or not name:
+      continue
+    while p_idx < len(clean_primary) and clean_primary[p_idx][0] <= start:
+      max_p_end = max(max_p_end, clean_primary[p_idx][0] + clean_primary[p_idx][1])
+      p_idx += 1
+    if start < max_p_end:
+      continue
+    end = start + size
+    if p_idx < len(clean_primary):
+      end = min(end, clean_primary[p_idx][0])
+    if end > start:
+      merged.append((start, end - start, name))
+  return merged
+
+
+def _demangle_msvc_names(names: list[str]) -> list[str]:
+  """Demangle MSVC decorated names (`?...`) via Windows dbghelp.dll when available."""
+  if sys.platform != 'win32':
+    return names
+  try:
+    import ctypes
+
+    dbghelp = ctypes.windll.dbghelp
+    undecorate = dbghelp.UnDecorateSymbolName
+    undecorate.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32, ctypes.c_uint32]
+    undecorate.restype = ctypes.c_uint32
+    # UNDNAME_NO_MS_KEYWORDS | UNDNAME_NO_FUNCTION_RETURNS | UNDNAME_NO_ACCESS_SPECIFIERS | UNDNAME_NO_THROW_SIGNATURES
+    flags = 0x0002 | 0x0004 | 0x0080 | 0x0100
+    buf = ctypes.create_string_buffer(2048)
+  except Exception:  # noqa: BLE001
+    return names
+
+  out: list[str] = []
+  for name in names:
+    if name.startswith('?'):
+      try:
+        n = undecorate(name.encode('utf-8', errors='replace'), buf, len(buf), flags)
+        if n > 0:
+          decoded = buf.value.decode('utf-8', errors='replace').strip()
+          if decoded:
+            out.append(decoded)
+            continue
+      except Exception:  # noqa: BLE001
+        pass
+    out.append(name)
+  return out
+
+
+def _read_cstr_bounded(buf: bytes | memoryview, offset: int, limit: int) -> str:
+  if offset < 0 or offset >= limit:
+    return ''
+  chunk = bytes(buf[offset:limit])
+  end = chunk.find(b'\x00')
+  if end >= 0:
+    chunk = chunk[:end]
+  return chunk.decode('utf-8', errors='replace')
+
+
+def _extract_pdb_ranges(data: bytes) -> list[tuple[int, int, str]]:
+  """Parse a Microsoft PDB 7.00 (MSF) file and return `(rva, size, name)` ranges."""
+  if len(data) < 56 or data[:32] != PDB_MAGIC:
+    raise ValueError('Not a Microsoft PDB 7.00 (MSF) file')
+
+  block_size, _, num_blocks, num_dir_bytes, _, block_map_addr = struct.unpack_from(
+      '<IIIIII', data, 32
+  )
+  if block_size not in (512, 1024, 2048, 4096, 8192, 16384, 32768):
+    raise ValueError(f'Unsupported PDB block size: {block_size}')
+  if num_dir_bytes == 0:
+    raise ValueError('Empty PDB stream directory')
+
+  def read_blocks(block_indices: list[int], total_size: int) -> bytes:
+    if total_size <= 0:
+      return b''
+    out = bytearray()
+    remaining = total_size
+    for blk in block_indices:
+      if remaining <= 0:
+        break
+      off = blk * block_size
+      if off < 0 or off >= len(data):
+        raise ValueError(f'PDB block index out of range: {blk} (num_blocks={num_blocks})')
+      take = min(block_size, remaining, len(data) - off)
+      out.extend(data[off:off + take])
+      remaining -= take
+    return bytes(out)
+
+  num_dir_blocks = (num_dir_bytes + block_size - 1) // block_size
+  dir_map_off = block_map_addr * block_size
+  if dir_map_off + num_dir_blocks * 4 > len(data):
+    raise ValueError('PDB directory block map out of bounds')
+  dir_block_indices = list(struct.unpack_from(f'<{num_dir_blocks}I', data, dir_map_off))
+  dir_bytes = read_blocks(dir_block_indices, num_dir_bytes)
+
+  if len(dir_bytes) < 4:
+    raise ValueError('Truncated PDB stream directory')
+  num_streams, = struct.unpack_from('<I', dir_bytes, 0)
+  sizes_end = 4 + num_streams * 4
+  if sizes_end > len(dir_bytes):
+    raise ValueError('Truncated PDB stream sizes table')
+  stream_sizes = list(struct.unpack_from(f'<{num_streams}I', dir_bytes, 4))
+
+  stream_blocks: list[list[int]] = []
+  pos = sizes_end
+  for sz in stream_sizes:
+    if sz == 0xFFFFFFFF or sz == 0:
+      stream_blocks.append([])
+      continue
+    n_blk = (sz + block_size - 1) // block_size
+    if pos + n_blk * 4 > len(dir_bytes):
+      raise ValueError('Truncated PDB stream block list')
+    stream_blocks.append(list(struct.unpack_from(f'<{n_blk}I', dir_bytes, pos)))
+    pos += n_blk * 4
+
+  def read_stream(stream_idx: int) -> bytes:
+    if stream_idx < 0 or stream_idx >= num_streams:
+      return b''
+    sz = stream_sizes[stream_idx]
+    if sz == 0xFFFFFFFF or sz == 0:
+      return b''
+    return read_blocks(stream_blocks[stream_idx], sz)
+
+  # Stream 3 is the DBI (Debug Info) stream.
+  dbi = read_stream(3)
+  if len(dbi) < 64:
+    raise ValueError('PDB DBI stream (stream 3) is missing or truncated')
+
+  sym_record_stream, = struct.unpack_from('<H', dbi, 20)
+  (
+      mod_info_size,
+      sec_contrib_size,
+      sec_map_size,
+      src_info_size,
+      type_server_size,
+      _mfc_type_idx,
+      opt_dbg_hdr_size,
+      ec_substream_size,
+  ) = struct.unpack_from('<iiiiiIii', dbi, 24)
+
+  mod_info_off = 64
+  mod_info_end = mod_info_off + max(0, mod_info_size)
+  opt_dbg_off = (
+      mod_info_end
+      + max(0, sec_contrib_size)
+      + max(0, sec_map_size)
+      + max(0, src_info_size)
+      + max(0, type_server_size)
+      + max(0, ec_substream_size)
+  )
+  opt_dbg_end = min(len(dbi), opt_dbg_off + max(0, opt_dbg_hdr_size))
+
+  # Parse Optional Debug Header to find the PE section header stream (index 5, fallback 10).
+  sec_hdr_stream_idx = 0xFFFF
+  if opt_dbg_off + 12 <= opt_dbg_end:
+    opt_indices = struct.unpack_from(
+        f'<{(opt_dbg_end - opt_dbg_off) // 2}H', dbi, opt_dbg_off
+    )
+    if len(opt_indices) > 5 and opt_indices[5] != 0xFFFF:
+      sec_hdr_stream_idx = opt_indices[5]
+    elif len(opt_indices) > 10 and opt_indices[10] != 0xFFFF:
+      sec_hdr_stream_idx = opt_indices[10]
+
+  if sec_hdr_stream_idx == 0xFFFF:
+    raise ValueError('PDB DBI stream has no PE section header stream')
+
+  sec_stream = read_stream(sec_hdr_stream_idx)
+  # 1-based PE section index -> (virtual_address, span, is_executable)
+  exec_sections: dict[int, tuple[int, int]] = {}
+  for idx in range(len(sec_stream) // 40):
+    off = idx * 40
+    virt_size, virt_addr, raw_size = struct.unpack_from('<III', sec_stream, off + 8)
+    chars, = struct.unpack_from('<I', sec_stream, off + 36)
+    span = max(virt_size, raw_size)
+    if (chars & PE_SCN_MEM_EXECUTE) != 0 and span > 0:
+      exec_sections[idx + 1] = (virt_addr, virt_addr + span)
+
+  if not exec_sections:
+    raise ValueError('PDB PE section headers contain no executable sections')
+
+  # 1. Extract primary function ranges (`S_*PROC32`) from every module symbol stream.
+  proc_ranges: list[tuple[int, int, str]] = []
+  mpos = mod_info_off
+  while mpos + 64 <= min(mod_info_end, len(dbi)):
+    mod_sym_stream, sym_byte_size = struct.unpack_from('<HI', dbi, mpos + 34)
+    # Skip ModuleName\0 and ObjFileName\0, then align to 4 bytes.
+    str_pos = mpos + 64
+    nul1 = dbi.find(b'\x00', str_pos, mod_info_end)
+    if nul1 < 0:
+      break
+    nul2 = dbi.find(b'\x00', nul1 + 1, mod_info_end)
+    if nul2 < 0:
+      break
+    mpos = (nul2 + 1 + 3) & ~3
+
+    if mod_sym_stream == 0xFFFF or sym_byte_size <= 4:
+      continue
+    mod_syms = read_stream(mod_sym_stream)
+    sym_limit = min(len(mod_syms), sym_byte_size)
+    if sym_limit <= 4:
+      continue
+    spos = 4  # Skip 4-byte CodeView signature (CV_SIGNATURE_C13 = 4).
+    while spos + 4 <= sym_limit:
+      rec_len, rec_kind = struct.unpack_from('<HH', mod_syms, spos)
+      if rec_len < 2:
+        break
+      next_spos = spos + 2 + rec_len
+      if next_spos > sym_limit:
+        break
+      if rec_kind in CV_PROC32_KINDS and rec_len >= 38:
+        payload = spos + 4
+        code_size, = struct.unpack_from('<I', mod_syms, payload + 12)
+        code_offset, segment = struct.unpack_from('<IH', mod_syms, payload + 28)
+        bounds = exec_sections.get(segment)
+        if bounds is not None and code_size > 0:
+          sec_rva, sec_end = bounds
+          rva = sec_rva + code_offset
+          if sec_rva <= rva < sec_end and rva <= MAX_UINT32 and code_size <= MAX_UINT32:
+            name = _read_cstr_bounded(mod_syms, payload + 35, next_spos)
+            if name:
+              proc_ranges.append((rva, code_size, name))
+      spos = next_spos
+
+  # 2. Extract public symbols (`S_PUB32`) from SymRecordStream to cover Rust/ASM/export thunks.
+  pub_by_section: dict[int, list[tuple[int, str]]] = {}
+  if sym_record_stream != 0xFFFF:
+    sym_stream = read_stream(sym_record_stream)
+    spos = 0
+    sym_limit = len(sym_stream)
+    while spos + 4 <= sym_limit:
+      rec_len, rec_kind = struct.unpack_from('<HH', sym_stream, spos)
+      if rec_len < 2:
+        break
+      next_spos = spos + 2 + rec_len
+      if next_spos > sym_limit:
+        break
+      if rec_kind == CV_S_PUB32 and rec_len >= 13:
+        payload = spos + 4
+        _flags, offset, segment = struct.unpack_from('<IIH', sym_stream, payload)
+        bounds = exec_sections.get(segment)
+        if bounds is not None:
+          sec_rva, sec_end = bounds
+          rva = sec_rva + offset
+          if sec_rva <= rva < sec_end and rva <= MAX_UINT32:
+            name = _read_cstr_bounded(sym_stream, payload + 10, next_spos)
+            if name and not name.startswith('??_C@') and not name.startswith('__imp_'):
+              pub_by_section.setdefault(segment, []).append((rva, name))
+      spos = next_spos
+
+  pub_ranges: list[tuple[int, int, str]] = []
+  for segment, syms in pub_by_section.items():
+    _, sec_end = exec_sections[segment]
+    syms.sort(key=lambda item: (item[0], len(item[1])))
+    unique_syms: list[tuple[int, str]] = []
+    for rva, name in syms:
+      if unique_syms and unique_syms[-1][0] == rva:
+        continue
+      unique_syms.append((rva, name))
+    for idx, (rva, name) in enumerate(unique_syms):
+      next_rva = unique_syms[idx + 1][0] if idx + 1 < len(unique_syms) else sec_end
+      size = next_rva - rva
+      if 0 < size <= MAX_UINT32:
+        pub_ranges.append((rva, size, name))
+
+  return _merge_fallback_ranges(proc_ranges, pub_ranges)
 
 
 def _find_cxxfilt() -> str | None:
@@ -523,8 +827,12 @@ def main() -> int:
 
   data = src_path.read_bytes()
   is_macho = False
+  is_pdb = False
   if data[:4] == ELF_MAGIC:
     raw_ranges = _extract_elf_ranges(data)
+  elif data[:32] == PDB_MAGIC:
+    is_pdb = True
+    raw_ranges = _extract_pdb_ranges(data)
   else:
     is_macho = True
     raw_ranges = _extract_macho_ranges(data, args.arch)
@@ -534,7 +842,11 @@ def main() -> int:
     return 1
 
   if not args.no_demangle:
-    demangled = _demangle_names([r[2] for r in raw_ranges], is_macho=is_macho)
+    if is_pdb:
+      demangled = _demangle_msvc_names([r[2] for r in raw_ranges])
+      demangled = _demangle_names(demangled, is_macho=False)
+    else:
+      demangled = _demangle_names([r[2] for r in raw_ranges], is_macho=is_macho)
     ranges = [
         (start, size, _clean_macho_c_prefix(name, is_macho))
         for (start, size, _), name in zip(raw_ranges, demangled)

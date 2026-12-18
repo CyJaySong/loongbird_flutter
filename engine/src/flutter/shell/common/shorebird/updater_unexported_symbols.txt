@@ -26,6 +26,7 @@ _shorebird_report_launch_success_for_patch
 _shorebird_protected_data_available
 _shorebird_is_crash_reporting_enabled
 _shorebird_report_crash
+_shorebird_register_aot_image
 #
 # Rust mangled symbols, v0 mangling (_R...) and legacy mangling
 # (_ZN...17h<16 hex digits>E), depending on the Rust toolchain.

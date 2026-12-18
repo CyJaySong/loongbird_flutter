@@ -46,6 +46,8 @@ from __future__ import annotations
 
 import argparse
 import base64
+import bisect
+import gzip
 import hashlib
 import http.server
 import json
@@ -95,7 +97,8 @@ Future<void> main() async {
 }
 '''
 
-MAIN_DART = r'''import 'dart:convert';
+MAIN_DART = r'''import 'dart:async';
+import 'dart:convert';
 import 'dart:ffi' as ffi;
 import 'dart:io';
 import 'dart:isolate';
@@ -117,6 +120,29 @@ typedef _UpdateNative = ffi.Pointer<_UpdateResult> Function(ffi.Pointer<ffi.Uint
 typedef _UpdateDart = ffi.Pointer<_UpdateResult> Function(ffi.Pointer<ffi.Uint8>);
 typedef _FreeNative = ffi.Void Function(ffi.Pointer<_UpdateResult>);
 typedef _FreeDart = void Function(ffi.Pointer<_UpdateResult>);
+typedef _VoidNative = ffi.Void Function();
+typedef _VoidDart = void Function();
+
+@pragma('vm:never-inline')
+void _loongbirdTriggerDartUncaught() {
+  throw StateError('loongbird-verify-uncaught-$workloadMarker');
+}
+
+@pragma('vm:never-inline')
+void _loongbirdInvokeHostSigsegv() {
+  final fn = ffi.DynamicLibrary.executable().lookupFunction<_VoidNative, _VoidDart>(
+    'loongbird_verify_trigger_host_sigsegv',
+  );
+  fn();
+}
+
+@pragma('vm:never-inline')
+void _loongbirdInvokeHostAbort() {
+  final fn = ffi.DynamicLibrary.executable().lookupFunction<_VoidNative, _VoidDart>(
+    'loongbird_verify_trigger_host_abort',
+  );
+  fn();
+}
 
 ffi.DynamicLibrary _openEngineLib() {
   if (Platform.isWindows) {
@@ -220,6 +246,11 @@ class _EngineVerifyAppState extends State<EngineVerifyApp> {
   }
 
   Future<void> _run() async {
+    final crashMode = Platform.environment['LOONGBIRD_VERIFY_CRASH_MODE'] ?? '';
+    if (crashMode.isNotEmpty) {
+      await _runCrashMode(crashMode);
+      return;
+    }
     try {
       final current = await Isolate.run(_currentPatchNumber);
       final results = await runAllStressTests();
@@ -255,6 +286,56 @@ class _EngineVerifyAppState extends State<EngineVerifyApp> {
       _emit('[ENGINE-VERIFY] EXITING');
       exit(0);
     }
+  }
+
+  Future<void> _runCrashMode(String mode) async {
+    final current = await Isolate.run(_currentPatchNumber);
+    _emit('[ENGINE-VERIFY] CRASH_MODE mode=$mode marker=$workloadMarker patch=$current');
+    if (mode == 'handled') {
+      runZonedGuarded(
+        () {
+          throw StateError('handled-zone-error');
+        },
+        (error, stack) {
+          _emit('[ENGINE-VERIFY] HANDLED_ZONE ok=$error');
+        },
+      );
+      try {
+        await Isolate.run(() {
+          throw ArgumentError('handled-worker-error');
+        });
+      } on ArgumentError catch (e) {
+        _emit('[ENGINE-VERIFY] HANDLED_WORKER ok=$e');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      _emit('[ENGINE-VERIFY] EXITING');
+      exit(0);
+    }
+    if (mode == 'dart_uncaught') {
+      Timer.run(_loongbirdTriggerDartUncaught);
+      await Future<void>.delayed(const Duration(milliseconds: 900));
+      _emit('[ENGINE-VERIFY] EXITING');
+      exit(0);
+    }
+    if (mode == 'native_sigsegv') {
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      _loongbirdInvokeHostSigsegv();
+      exit(0);
+    }
+    if (mode == 'native_abort') {
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      _loongbirdInvokeHostAbort();
+      exit(0);
+    }
+    if (mode == 'flush') {
+      // Allow launch-success event flush thread to upload any pending_crash.bin.
+      await Future<void>.delayed(const Duration(milliseconds: 2500));
+      _emit('[ENGINE-VERIFY] FLUSH_DONE patch=$current');
+      _emit('[ENGINE-VERIFY] EXITING');
+      exit(0);
+    }
+    _emit('[ENGINE-VERIFY] UNKNOWN_CRASH_MODE=$mode');
+    exit(2);
   }
 
   @override
@@ -654,6 +735,7 @@ class MockUpdaterServer:
         self.check_requests: list[dict] = []
         self.download_count = 0
         self.events: list[dict] = []
+        self.crashes: list[dict] = []
         self._lock = threading.Lock()
         self._server: socketserver.ThreadingTCPServer | None = None
         self._thread: threading.Thread | None = None
@@ -741,6 +823,19 @@ class MockUpdaterServer:
                     with mock._lock:
                         mock.events.append(payload)
                     _safe_print(f"[mock-updater] POST /api/v1/patches/events {payload}\n")
+                    self._send_json(201, {"ok": True})
+                    return
+
+                if path == "/api/v1/patches/crashes":
+                    with mock._lock:
+                        mock.crashes.append(payload)
+                    frames = payload.get("frames") or []
+                    kinds = [f.get("image_kind") for f in frames]
+                    _safe_print(
+                        f"[mock-updater] POST /api/v1/patches/crashes "
+                        f"patch={payload.get('patch_number')} signal={payload.get('signal')} "
+                        f"exc={payload.get('exception_class_id')} frames={len(frames)} kinds={kinds[:12]}\n"
+                    )
                     self._send_json(201, {"ok": True})
                     return
 
@@ -1129,6 +1224,7 @@ def run_desktop_app(
     run_label: str,
     log_path: Path,
     extra_env: dict[str, str],
+    allow_nonzero: bool = False,
 ) -> str:
     if log_path.exists():
         log_path.unlink()
@@ -1149,9 +1245,131 @@ def run_desktop_app(
     _safe_print(f"[{run_label}] exit_code={rc}\n")
     if log_text:
         _safe_print(f"[{run_label}] app log:\n{log_text}\n")
-    if rc != 0:
+    if not allow_nonzero and rc != 0:
         raise RuntimeError(f"{run_label} exited with rc={rc}\n{combined}")
+    if allow_nonzero and rc == 0:
+        raise RuntimeError(f"{run_label} unexpectedly exited with rc=0 (expected crash)\n{combined}")
     return combined
+
+
+def inject_host_crash_triggers(app_dir: Path, platform: str) -> None:
+    """Inject exported native crash triggers into the desktop Runner executable."""
+    if platform == "linux":
+        main_cc = app_dir / "linux" / "runner" / "main.cc"
+        orig = main_cc.read_text(encoding="utf-8")
+        snippet = (
+            "\n#include <cstdlib>\n"
+            "extern \"C\" __attribute__((visibility(\"default\"), noinline)) "
+            "void loongbird_verify_trigger_host_sigsegv() {\n"
+            "  volatile int* p = reinterpret_cast<volatile int*>(0x10);\n"
+            "  *p = 0x51a7;\n"
+            "}\n"
+            "extern \"C\" __attribute__((visibility(\"default\"), noinline)) "
+            "void loongbird_verify_trigger_host_abort() {\n"
+            "  std::abort();\n"
+            "}\n"
+        )
+        main_cc.write_text(orig + snippet, encoding="utf-8", newline="\n")
+        runner_cmake = app_dir / "linux" / "runner" / "CMakeLists.txt"
+        runner_cmake.write_text(
+            runner_cmake.read_text(encoding="utf-8")
+            + "\nset_target_properties(${BINARY_NAME} PROPERTIES ENABLE_EXPORTS ON)\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+    elif platform == "macos":
+        app_delegate = app_dir / "macos" / "Runner" / "AppDelegate.swift"
+        orig = app_delegate.read_text(encoding="utf-8")
+        snippet = (
+            "\nimport Darwin\n\n"
+            "@_cdecl(\"loongbird_verify_trigger_host_sigsegv\")\n"
+            "@inline(never)\n"
+            "public func loongbirdVerifyTriggerHostSigsegv() {\n"
+            "  let ptr = UnsafeMutablePointer<Int>(bitPattern: 0x10)!\n"
+            "  ptr.pointee = 0x51a7\n"
+            "}\n\n"
+            "@_cdecl(\"loongbird_verify_trigger_host_abort\")\n"
+            "@inline(never)\n"
+            "public func loongbirdVerifyTriggerHostAbort() {\n"
+            "  Darwin.abort()\n"
+            "}\n"
+        )
+        app_delegate.write_text(orig + snippet, encoding="utf-8", newline="\n")
+        rel_xcconfig = app_dir / "macos" / "Runner" / "Configs" / "Release.xcconfig"
+        with rel_xcconfig.open("a", encoding="utf-8", newline="\n") as f:
+            f.write(
+                "\nOTHER_LDFLAGS = $(inherited) "
+                "-Wl,-u,_loongbird_verify_trigger_host_sigsegv "
+                "-Wl,-u,_loongbird_verify_trigger_host_abort\n"
+            )
+    elif platform == "windows":
+        main_cpp = app_dir / "windows" / "runner" / "main.cpp"
+        orig = main_cpp.read_text(encoding="utf-8")
+        snippet = (
+            "\n#include <cstdint>\n"
+            "#include <cstdlib>\n"
+            "extern \"C\" __declspec(dllexport) __declspec(noinline) "
+            "void loongbird_verify_trigger_host_sigsegv() {\n"
+            "  SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);\n"
+            "  volatile int* p = reinterpret_cast<volatile int*>(static_cast<uintptr_t>(0x10));\n"
+            "  *p = 0x51a7;\n"
+            "}\n"
+            "extern \"C\" __declspec(dllexport) __declspec(noinline) "
+            "void loongbird_verify_trigger_host_abort() {\n"
+            "  SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);\n"
+            "  _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);\n"
+            "  std::abort();\n"
+            "}\n"
+        )
+        main_cpp.write_text(orig + snippet, encoding="utf-8", newline="\n")
+        runner_cmake = app_dir / "windows" / "runner" / "CMakeLists.txt"
+        runner_cmake.write_text(
+            runner_cmake.read_text(encoding="utf-8")
+            + "\ntarget_link_options(${BINARY_NAME} PRIVATE /DEBUG)\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+
+
+def load_sbsy_engine_lookup(sbsy_gz_path: Path):
+    """Parse an SBSY v1 `.sbsy.gz` file and return a `lookup(pc_offset) -> str | None` closure."""
+    raw = gzip.decompress(sbsy_gz_path.read_bytes())
+    magic, version, flags, image_count, reserved, range_count, str_len = struct.unpack_from(
+        "<4sHHHHII", raw, 0
+    )
+    if magic != b"SBSY" or version != 1 or flags != 0 or reserved != 0:
+        raise RuntimeError(f"Invalid SBSY v1 header in {sbsy_gz_path}")
+    str_base = 20 + image_count * 4 + range_count * 16
+    str_table = raw[str_base:]
+
+    def read_cstr(off: int) -> str:
+        end = str_table.find(b"\x00", off)
+        return str_table[off: len(str_table) if end < 0 else end].decode("utf-8", errors="replace")
+
+    images = [read_cstr(struct.unpack_from("<I", raw, 20 + i * 4)[0]) for i in range(image_count)]
+    if "engine" not in images:
+        raise RuntimeError(f"SBSY file {sbsy_gz_path} missing 'engine' image: {images}")
+    eng_idx = images.index("engine")
+
+    starts: list[int] = []
+    sizes: list[int] = []
+    names: list[str] = []
+    pos = 20 + image_count * 4
+    for _ in range(range_count):
+        img_idx, _, start, size, name_off = struct.unpack_from("<HHIII", raw, pos)
+        pos += 16
+        if img_idx == eng_idx:
+            starts.append(start)
+            sizes.append(size)
+            names.append(read_cstr(name_off))
+
+    def lookup(pc_offset: int) -> str | None:
+        i = bisect.bisect_right(starts, pc_offset) - 1
+        if i >= 0 and pc_offset < starts[i] + sizes[i]:
+            return names[i]
+        return None
+
+    return lookup, len(starts)
 
 
 def verify_stage4_desktop_hot_update(
@@ -1249,11 +1467,12 @@ def verify_stage4_desktop_hot_update(
             timeout=300,
         )
 
-        # Write shorebird.yaml (strict RSA verification + local mock server)
+        # Write shorebird.yaml (strict RSA verification + crash reporting + local mock server)
         (app_dir / "shorebird.yaml").write_text(
             f"app_id: {app_id}\n"
             f"base_url: {mock.base_url}\n"
             f"auto_update: false\n"
+            f"crash_reporting: true\n"
             f"patch_public_key: {pub_b64}\n"
             f"patch_verification: strict\n",
             encoding="utf-8",
@@ -1281,6 +1500,7 @@ def verify_stage4_desktop_hot_update(
 
         (app_dir / "lib" / "main.dart").write_text(MAIN_DART, encoding="utf-8", newline="\n")
         (app_dir / "lib" / "patch_workload.dart").write_text(WORKLOAD_BASE, encoding="utf-8", newline="\n")
+        inject_host_crash_triggers(app_dir, platform)
 
         if platform == "macos":
             # Disable App Sandbox, allow loopback HTTP, and allow unsigned executable memory
@@ -1541,6 +1761,211 @@ def verify_stage4_desktop_hot_update(
             f"(checks={len(mock.check_requests)}, downloads={mock.download_count}, "
             f"events={len(mock.events)}, local_proxy_hits={proxy.local_hits})\n"
         )
+
+        # =====================================================================
+        # STAGE 5 — Crash Reporting & 4-Image Symbolication End-to-End Check
+        # =====================================================================
+        _safe_print(
+            f"\n=== STAGE 5: Desktop ({platform}-{arch}) Crash Reporting & 4-Image Symbolication ===\n"
+        )
+        if mock.crashes:
+            raise RuntimeError(
+                f"Expected 0 crash reports during clean Stage 4 runs, got {len(mock.crashes)}: {mock.crashes}"
+            )
+
+        engine_sbsy_path = artifacts_dir / f"shorebird/{engine_rev}/engine-symbols-{platform}-{arch}.sbsy.gz"
+        if not engine_sbsy_path.is_file():
+            raise RuntimeError(f"Missing staged engine SBSY for Stage 5 verification: {engine_sbsy_path}")
+        engine_lookup, engine_sym_count = load_sbsy_engine_lookup(engine_sbsy_path)
+        _safe_print(f"[stage5] Loaded {engine_sbsy_path.name} ({engine_sym_count} engine symbols)\n")
+
+        def wait_for_crash(prev_count: int, label: str) -> dict:
+            for _ in range(30):
+                with mock._lock:
+                    if len(mock.crashes) > prev_count:
+                        return mock.crashes[-1]
+                time.sleep(0.2)
+            raise RuntimeError(
+                f"[stage5] Timed out waiting for crash upload after {label} "
+                f"(received={len(mock.crashes)}, expected>{prev_count})"
+            )
+
+        def assert_engine_frames_symbolicate(crash: dict, label: str) -> None:
+            frames = crash.get("frames") or []
+            eng_frames = [f for f in frames if f.get("image_kind") == "engine"]
+            if not eng_frames:
+                raise RuntimeError(f"[stage5] {label} missing 'engine' frames: {frames}")
+            hits: list[str] = []
+            for f in eng_frames:
+                off = int(f["pc_offset"])
+                sym = engine_lookup(off)
+                if sym:
+                    hits.append(f"{sym} (engine+0x{off:x})")
+            _safe_print(
+                f"[stage5] {label}: symbolicated {len(hits)}/{len(eng_frames)} engine frame(s): "
+                f"{hits[:5]}\n"
+            )
+            if not hits:
+                raise RuntimeError(
+                    f"[stage5] {label}: 0/{len(eng_frames)} engine frames matched {engine_sbsy_path.name}: {eng_frames}"
+                )
+
+        # 5.1 Handled errors (runZonedGuarded + Isolate.run) must produce 0 reports.
+        run_desktop_app(
+            release_exe,
+            platform,
+            "Stage 5.1 (Patch #1 Handled Errors — Zero False Positives)",
+            work / "crash_s5_1_handled.log",
+            {**run_env, "LOONGBIRD_VERIFY_CRASH_MODE": "handled"},
+        )
+        run_desktop_app(
+            release_exe,
+            platform,
+            "Stage 5.1b (Flush After Handled Errors)",
+            work / "crash_s5_1_flush.log",
+            {**run_env, "LOONGBIRD_VERIFY_CRASH_MODE": "flush"},
+        )
+        if mock.crashes:
+            raise RuntimeError(
+                f"[stage5] Handled errors produced unexpected crash report(s): {mock.crashes}"
+            )
+
+        # 5.2 Patch #1 uncaught Dart exception -> vmcode frames
+        prev = len(mock.crashes)
+        run_desktop_app(
+            release_exe,
+            platform,
+            "Stage 5.2 (Patch #1 Uncaught Dart Exception)",
+            work / "crash_s5_2_dart.log",
+            {**run_env, "LOONGBIRD_VERIFY_CRASH_MODE": "dart_uncaught"},
+        )
+        run_desktop_app(
+            release_exe,
+            platform,
+            "Stage 5.2b (Flush Patch #1 Dart Exception)",
+            work / "crash_s5_2_flush.log",
+            {**run_env, "LOONGBIRD_VERIFY_CRASH_MODE": "flush"},
+        )
+        c_patch_dart = wait_for_crash(prev, "Patch #1 Dart uncaught")
+        if c_patch_dart.get("patch_number") != 1 or c_patch_dart.get("signal") is not None:
+            raise RuntimeError(f"[stage5] Unexpected Patch #1 Dart crash payload: {c_patch_dart}")
+        patch_dart_kinds = {f.get("image_kind") for f in (c_patch_dart.get("frames") or [])}
+        if "vmcode" not in patch_dart_kinds:
+            raise RuntimeError(f"[stage5] Patch #1 Dart crash missing vmcode frames: {c_patch_dart}")
+
+        # 5.3 Patch #1 Native SIGSEGV / Access Violation -> host + vmcode + engine frames
+        prev = len(mock.crashes)
+        run_desktop_app(
+            release_exe,
+            platform,
+            "Stage 5.3 (Patch #1 Native SIGSEGV / Access Violation)",
+            work / "crash_s5_3_sigsegv.log",
+            {**run_env, "LOONGBIRD_VERIFY_CRASH_MODE": "native_sigsegv"},
+            allow_nonzero=True,
+        )
+        run_desktop_app(
+            release_exe,
+            platform,
+            "Stage 5.3b (Flush Patch #1 Native SIGSEGV)",
+            work / "crash_s5_3_flush.log",
+            {**run_env, "LOONGBIRD_VERIFY_CRASH_MODE": "flush"},
+        )
+        c_patch_segv = wait_for_crash(prev, "Patch #1 Native SIGSEGV")
+        if c_patch_segv.get("patch_number") != 1 or c_patch_segv.get("signal") != 11:
+            raise RuntimeError(f"[stage5] Unexpected Patch #1 SIGSEGV payload: {c_patch_segv}")
+        patch_segv_kinds = {f.get("image_kind") for f in (c_patch_segv.get("frames") or [])}
+        missing_patch_kinds = {"host", "vmcode", "engine"} - patch_segv_kinds
+        if missing_patch_kinds:
+            raise RuntimeError(
+                f"[stage5] Patch #1 SIGSEGV missing expected image_kinds {missing_patch_kinds}: {c_patch_segv}"
+            )
+        assert_engine_frames_symbolicate(c_patch_segv, "Patch #1 SIGSEGV")
+
+        # 5.4 Patch #1 Native SIGABRT / abort()
+        prev = len(mock.crashes)
+        run_desktop_app(
+            release_exe,
+            platform,
+            "Stage 5.4 (Patch #1 Native SIGABRT / abort)",
+            work / "crash_s5_4_abort.log",
+            {**run_env, "LOONGBIRD_VERIFY_CRASH_MODE": "native_abort"},
+            allow_nonzero=True,
+        )
+        run_desktop_app(
+            release_exe,
+            platform,
+            "Stage 5.4b (Flush Patch #1 Native SIGABRT)",
+            work / "crash_s5_4_flush.log",
+            {**run_env, "LOONGBIRD_VERIFY_CRASH_MODE": "flush"},
+        )
+        c_patch_abort = wait_for_crash(prev, "Patch #1 Native SIGABRT")
+        if c_patch_abort.get("patch_number") != 1 or c_patch_abort.get("signal") != 6:
+            raise RuntimeError(f"[stage5] Unexpected Patch #1 SIGABRT payload: {c_patch_abort}")
+        if not (c_patch_abort.get("frames") or []):
+            raise RuntimeError(f"[stage5] Patch #1 SIGABRT has 0 frames: {c_patch_abort}")
+
+        # 5.5 Clean BASE state (patch_number == 0): Dart uncaught + Native SIGSEGV (host + release + engine)
+        base_run_env: dict[str, str] = {}
+        if platform in ("linux", "macos"):
+            isolated_home_base = work / "isolated_home_base"
+            isolated_home_base.mkdir(parents=True, exist_ok=True)
+            base_run_env["HOME"] = str(isolated_home_base)
+        elif win_cache_dir and win_cache_dir.exists():
+            shutil.rmtree(win_cache_dir, ignore_errors=True)
+
+        prev = len(mock.crashes)
+        run_desktop_app(
+            release_exe,
+            platform,
+            "Stage 5.5a (BASE Uncaught Dart Exception)",
+            work / "crash_s5_5_base_dart.log",
+            {**base_run_env, "LOONGBIRD_VERIFY_CRASH_MODE": "dart_uncaught"},
+        )
+        run_desktop_app(
+            release_exe,
+            platform,
+            "Stage 5.5b (Flush BASE Dart Exception)",
+            work / "crash_s5_5_base_dart_flush.log",
+            {**base_run_env, "LOONGBIRD_VERIFY_CRASH_MODE": "flush"},
+        )
+        c_base_dart = wait_for_crash(prev, "BASE Dart uncaught")
+        if c_base_dart.get("patch_number") != 0 or c_base_dart.get("signal") is not None:
+            raise RuntimeError(f"[stage5] Unexpected BASE Dart crash payload: {c_base_dart}")
+        base_dart_kinds = {f.get("image_kind") for f in (c_base_dart.get("frames") or [])}
+        if "release" not in base_dart_kinds:
+            raise RuntimeError(f"[stage5] BASE Dart crash missing release frames: {c_base_dart}")
+
+        prev = len(mock.crashes)
+        run_desktop_app(
+            release_exe,
+            platform,
+            "Stage 5.6a (BASE Native SIGSEGV / Access Violation)",
+            work / "crash_s5_6_base_segv.log",
+            {**base_run_env, "LOONGBIRD_VERIFY_CRASH_MODE": "native_sigsegv"},
+            allow_nonzero=True,
+        )
+        run_desktop_app(
+            release_exe,
+            platform,
+            "Stage 5.6b (Flush BASE Native SIGSEGV)",
+            work / "crash_s5_6_base_segv_flush.log",
+            {**base_run_env, "LOONGBIRD_VERIFY_CRASH_MODE": "flush"},
+        )
+        c_base_segv = wait_for_crash(prev, "BASE Native SIGSEGV")
+        if c_base_segv.get("patch_number") != 0 or c_base_segv.get("signal") != 11:
+            raise RuntimeError(f"[stage5] Unexpected BASE SIGSEGV payload: {c_base_segv}")
+        base_segv_kinds = {f.get("image_kind") for f in (c_base_segv.get("frames") or [])}
+        missing_base_kinds = {"host", "release", "engine"} - base_segv_kinds
+        if missing_base_kinds:
+            raise RuntimeError(
+                f"[stage5] BASE SIGSEGV missing expected image_kinds {missing_base_kinds}: {c_base_segv}"
+            )
+        assert_engine_frames_symbolicate(c_base_segv, "BASE SIGSEGV")
+
+        _safe_print(
+            f"[stage5] PASS: {platform}-{arch} crash reporting & 4-image symbolication verified "
+            f"(5 crash reports: patch1 dart/sigsegv/abort + base dart/sigsegv; 0 false positives)!\n"
+        )
     finally:
         proxy.stop()
         mock.stop()
@@ -1620,7 +2045,7 @@ def main(argv: list[str]) -> int:
             arch=args.arch,
         )
         _safe_print(
-            f"\n[verify] ALL 4 STAGES PASSED for {args.platform}-{args.arch} (engine={engine_rev})!\n"
+            f"\n[verify] ALL 5 STAGES PASSED for {args.platform}-{args.arch} (engine={engine_rev})!\n"
         )
         return 0
     finally:

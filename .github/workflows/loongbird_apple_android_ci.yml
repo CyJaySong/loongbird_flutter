@@ -170,6 +170,7 @@ jobs:
             --map "engine/src/out/host_release_arm64/zip_archives/flutter_patched_sdk_product.zip=flutter_infra_release/flutter/${ENGINE_REV}/flutter_patched_sdk_product.zip" \
             --map "staged_tmp/artifacts.zip=flutter_infra_release/flutter/${ENGINE_REV}/darwin-x64-release/artifacts.zip" \
             --map "staged_tmp/patch-darwin-arm64.zip=shorebird/${ENGINE_REV}/patch-darwin-arm64.zip" \
+            --map "staged_tmp/engine-symbols-macos-arm64.sbsy.gz=shorebird/${ENGINE_REV}/engine-symbols-macos-arm64.sbsy.gz" \
             --map "staged_tmp/engine-symbols-macos-arm64.sbsy.gz=shorebird/${ENGINE_REV}/engine-symbols-macos-arm64.sbsy.gz"
 
           # Stage local verify directory (includes single-arch framework.zip & gen_snapshot.zip for 5-run arm64 verification)
@@ -180,7 +181,8 @@ jobs:
             --map "staged_tmp/framework.zip=flutter_infra_release/flutter/${ENGINE_REV}/darwin-x64-release/framework.zip" \
             --map "staged_tmp/gen_snapshot.zip=flutter_infra_release/flutter/${ENGINE_REV}/darwin-x64-release/gen_snapshot.zip" \
             --map "staged_tmp/artifacts.zip=flutter_infra_release/flutter/${ENGINE_REV}/darwin-x64-release/artifacts.zip" \
-            --map "staged_tmp/patch-darwin-arm64.zip=shorebird/${ENGINE_REV}/patch-darwin-arm64.zip"
+            --map "staged_tmp/patch-darwin-arm64.zip=shorebird/${ENGINE_REV}/patch-darwin-arm64.zip" \
+            --map "staged_tmp/engine-symbols-macos-arm64.sbsy.gz=shorebird/${ENGINE_REV}/engine-symbols-macos-arm64.sbsy.gz"
 
           # Stage merge inputs (tar preserves framework symlinks & permissions)
           tar -cf staged_merge/FlutterMacOS-arm64.framework.tar \
@@ -312,7 +314,8 @@ jobs:
             --map "engine/src/out/host_release/zip_archives/flutter_patched_sdk_product.zip=flutter_infra_release/flutter/${ENGINE_REV}/flutter_patched_sdk_product.zip" \
             --map "staged_tmp/framework.zip=flutter_infra_release/flutter/${ENGINE_REV}/darwin-x64-release/framework.zip" \
             --map "staged_tmp/gen_snapshot.zip=flutter_infra_release/flutter/${ENGINE_REV}/darwin-x64-release/gen_snapshot.zip" \
-            --map "staged_tmp/patch-darwin-x64.zip=shorebird/${ENGINE_REV}/patch-darwin-x64.zip"
+            --map "staged_tmp/patch-darwin-x64.zip=shorebird/${ENGINE_REV}/patch-darwin-x64.zip" \
+            --map "staged_tmp/engine-symbols-macos-x64.sbsy.gz=shorebird/${ENGINE_REV}/engine-symbols-macos-x64.sbsy.gz"
 
           # Stage merge inputs (tar preserves framework symlinks & permissions)
           tar -cf staged_merge/FlutterMacOS-x64.framework.tar \

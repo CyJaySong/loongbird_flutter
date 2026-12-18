@@ -166,6 +166,12 @@ class Updater {
                            const uint8_t* image_kinds,
                            const uint64_t* pc_offsets) {}
 
+  /// Registers an AOT ELF snapshot loaded via `Dart_LoadELF` so native crash
+  /// stack unwinding can classify `release`/`vmcode` frames on Windows, Linux,
+  /// and macOS patches.
+  virtual void RegisterAotImage(const std::string& elf_path,
+                                const uint8_t* isolate_instructions) {}
+
   // Singleton access
   static Updater& Instance();
 
@@ -239,6 +245,8 @@ class RealUpdater : public Updater {
                    uint8_t frame_count,
                    const uint8_t* image_kinds,
                    const uint64_t* pc_offsets) override;
+  void RegisterAotImage(const std::string& elf_path,
+                        const uint8_t* isolate_instructions) override;
 };
 #endif  // SHOREBIRD_PLATFORM_SUPPORTED
 
@@ -273,6 +281,8 @@ class MockUpdater : public Updater {
                    uint8_t frame_count,
                    const uint8_t* image_kinds,
                    const uint64_t* pc_offsets) override;
+  void RegisterAotImage(const std::string& elf_path,
+                        const uint8_t* isolate_instructions) override;
 
   // Test accessors
   int init_count() const { return init_count_; }

@@ -51,6 +51,7 @@ extern const intptr_t kPlatformStrongDillSize;
 #include "flutter/fml/paths.h"
 #include "flutter/fml/trace_event.h"
 #include "flutter/shell/common/rasterizer.h"
+#include "flutter/shell/common/shorebird/updater.h"
 #include "flutter/shell/common/switches.h"
 #include "flutter/shell/platform/embedder/embedder.h"
 #include "flutter/shell/platform/embedder/embedder_engine.h"
@@ -1747,6 +1748,9 @@ FlutterEngineResult FlutterEngineCreateAOTData(
       if (loaded_elf == nullptr) {
         return LOG_EMBEDDER_ERROR(kInvalidArguments, error);
       }
+
+      flutter::shorebird::Updater::Instance().RegisterAotImage(
+          source->elf_path, aot_data->vm_isolate_instrs);
 
       aot_data->loaded_elf.reset(loaded_elf);
 
