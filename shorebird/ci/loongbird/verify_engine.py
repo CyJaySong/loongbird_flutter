@@ -294,10 +294,19 @@ class _EngineVerifyAppState extends State<EngineVerifyApp> {
     if (mode == 'handled') {
       runZonedGuarded(
         () {
-          throw StateError('handled-zone-error');
+          try {
+            throw StateError('caught-in-zone-error');
+          } on StateError catch (e) {
+            _emit('[ENGINE-VERIFY] HANDLED_SYNC ok=$e');
+          }
         },
         (error, stack) {
-          _emit('[ENGINE-VERIFY] HANDLED_ZONE ok=$error');
+          _emit('[ENGINE-VERIFY] UNEXPECTED_ZONE_ERROR=$error');
+        },
+      );
+      await Future<void>.error(FormatException('handled-future-error')).catchError(
+        (Object e) {
+          _emit('[ENGINE-VERIFY] HANDLED_FUTURE ok=$e');
         },
       );
       try {
