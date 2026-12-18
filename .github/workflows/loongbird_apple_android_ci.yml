@@ -601,7 +601,7 @@ jobs:
               --manifest-path engine/src/flutter/third_party/updater/patch/Cargo.toml
           fi
 
-          python3 shorebird/ci/loongbird/run_gn.py -- --ios --runtime-mode=release
+          python3 shorebird/ci/loongbird/run_gn.py -- --ios --runtime-mode=release --gn-args shorebird_runtime=true
           ninja -C engine/src/out/ios_release \
             flutter/shell/platform/darwin/ios:flutter_framework \
             flutter/lib/snapshot:create_macos_gen_snapshots \

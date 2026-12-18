@@ -363,6 +363,17 @@ def verify_ios(
     if missing:
         raise RuntimeError(f"Missing required shorebird_* symbols in Flutter.framework/Flutter: {missing}")
 
+    # Guard against building iOS release without `--gn-args shorebird_runtime=true`,
+    # which disables Shorebird's mixed CPU/simulator runtime and causes iOS AMFI
+    # SIGKILL (CODESIGNING: Invalid Page) when booting unsigned `.vmcode` patches.
+    flutter_bytes = flutter_bin.read_bytes()
+    if b"Simulator hit %s" not in flutter_bytes:
+        raise RuntimeError(
+            "Flutter.framework/Flutter missing Shorebird mixed-mode simulator "
+            "(ensure --gn-args shorebird_runtime=true is passed for ios_release)"
+        )
+    print("[ios] Verified Shorebird mixed-mode simulator runtime is compiled in", flush=True)
+
     gen_snapshot = ios_dir / "gen_snapshot_arm64"
     analyze_snapshot = ios_dir / "analyze_snapshot_arm64"
     aot_tools_dill = artifacts_dir / f"shorebird/{rev}/aot-tools.dill"
