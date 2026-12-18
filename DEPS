@@ -17,7 +17,7 @@ vars = {
   'llvm_git': 'https://llvm.googlesource.com',
   'skia_revision': 'e9ed4fc9f1544c58d8a9347c1fc9471d8dd7c465',
   # Loongbird dart-sdk and updater forks (reconstructed Shorebird-compatible Dart 3.12.2).
-  "dart_sdk_revision": "8b54a0de10b40b5a9dda9017f72d8d80cb089d14",
+  "dart_sdk_revision": "015aa1f936ee2232442fea3c36b185b2ed841ae2",
   "dart_sdk_git": "https://github.com/CyJaySong/loongbird_dart_sdk.git",
   "updater_git": "https://github.com/CyJaySong/loongbird_updater.git",
   # Based on e223ff5 (Engine HTTP/BoringSSL callbacks + asset patching) + OHOS support.
